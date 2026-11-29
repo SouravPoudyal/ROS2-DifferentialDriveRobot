@@ -4,32 +4,53 @@ import rclpy
 from rclpy.node import Node
 from nav_msgs.msg import OccupancyGrid, MapMetaData
 from sensor_msgs.msg import LaserScan
-from tf2_ros import Buffer, TransformListener, LookupException
+from tf2_ros import Buffer, TransformListener, LookupException, ExtrapolationException
 from tf_transformations import euler_from_quaternion
 
 
 OCC_PROB = 0.9
 FREE_PROB = 0.35
 PRIOR_PROB = 0.5
+L_MIN = -10.0
+L_MAX = 10.0
+
+
+def prob2logodds(p):
+    return math.log(p / (1 - p))
+
+
+def logodds2prob(l):
+    try:
+        return 1 - (1 / (1 + math.exp(l)))
+    except OverflowError:
+        return 1.0 if l > 0 else 0.0
+
+
+L_PRIOR = prob2logodds(PRIOR_PROB)
+L_OCC = prob2logodds(OCC_PROB) - L_PRIOR
+L_FREE = prob2logodds(FREE_PROB) - L_PRIOR
+
 
 class Pose:
-    def __init__(self, px = 0, py = 0):
+    def __init__(self, px=0, py=0):
         self.x = px
         self.y = py
 
+
 def coordinatesToPose(px, py, map_info: MapMetaData):
     pose = Pose()
-
-    pose.x = round((px - map_info.origin.position.x) /map_info.resolution)
-    pose.y = round((py - map_info.origin.position.y) /map_info.resolution)
-
+    pose.x = round((px - map_info.origin.position.x) / map_info.resolution)
+    pose.y = round((py - map_info.origin.position.y) / map_info.resolution)
     return pose
 
-def poseOnMap(pose: Pose, map_info: MapMetaData):
-    return pose.x < map_info.width and pose.x >= 0 and pose.y < map_info.height and pose.y >= 0
 
-def poseToCell(pose:Pose, map_info: MapMetaData):
+def poseOnMap(pose: Pose, map_info: MapMetaData):
+    return 0 <= pose.x < map_info.width and 0 <= pose.y < map_info.height
+
+
+def poseToCell(pose: Pose, map_info: MapMetaData):
     return map_info.width * pose.y + pose.x
+
 
 def bresenham(start: Pose, end: Pose):
     line = []
@@ -67,22 +88,15 @@ def bresenham(start: Pose, end: Pose):
 
     return line
 
+
 def inverseSensorModel(p_robot: Pose, p_beam: Pose):
     occ_values = []
     line = bresenham(p_robot, p_beam)
     for pose in line[:-1]:
-        occ_values.append((pose, FREE_PROB))
-    occ_values.append((line[-1], OCC_PROB))
+        occ_values.append((pose, L_FREE))
+    occ_values.append((line[-1], L_OCC))
     return occ_values
 
-def prob2logodds(p):
-    return math.log(p / (1 - p))
-
-def logodds2prob(l):
-    try:
-        return 1 - (1 / (1 + math.exp(l)))
-    except OverflowError:
-        return 1.0 if l > 0 else 0.0
 
 class MappingWithKnownPoses(Node):
     def __init__(self, name):
@@ -105,7 +119,7 @@ class MappingWithKnownPoses(Node):
         self.map_.header.frame_id = "odom"
         self.map_.data = [-1] * (self.map_.info.width * self.map_.info.height)
 
-        self.probability_map_ = [prob2logodds(PRIOR_PROB)] * (self.map_.info.width * self.map_.info.height)
+        self.probability_map_ = [L_PRIOR] * (self.map_.info.width * self.map_.info.height)
 
         self.map_pub = self.create_publisher(OccupancyGrid, "map", 1)
         self.scan_sub = self.create_subscription(LaserScan, "scan", self.scan_callback, 10)
@@ -114,43 +128,54 @@ class MappingWithKnownPoses(Node):
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
 
-    def scan_callback(self, scan:LaserScan):
+    def scan_callback(self, scan: LaserScan):
         try:
-            t = self.tf_buffer.lookup_transform(self.map_.header.frame_id, scan.header.frame_id, rclpy.time.Time())
-        except LookupException:
-            self.get_logger().error("Unable to transform betweent the /odom and the /base_footprint")
+            t = self.tf_buffer.lookup_transform(
+                self.map_.header.frame_id, scan.header.frame_id, scan.header.stamp
+            )
+        except (LookupException, ExtrapolationException):
+            self.get_logger().warning("Unable to transform between /odom and laser frame at scan timestamp")
             return
 
-        robot_p = coordinatesToPose(t.transform.translation.x, t.transform.translation.y, self.map_.info)     
+        robot_p = coordinatesToPose(
+            t.transform.translation.x, t.transform.translation.y, self.map_.info
+        )
         if not poseOnMap(robot_p, self.map_.info):
             self.get_logger().error("The robot is out of the map!")
             return
-        
-        (roll, pitch, yaw) = euler_from_quaternion([t.transform.rotation.x, t.transform.rotation.y, 
-                                t.transform.rotation.z, t.transform.rotation.w])  
-         
-        for i in range(len(scan.ranges)):
-            if math.isinf(scan.ranges[i]):
+
+        (_, _, yaw) = euler_from_quaternion([
+            t.transform.rotation.x,
+            t.transform.rotation.y,
+            t.transform.rotation.z,
+            t.transform.rotation.w,
+        ])
+
+        for i, r in enumerate(scan.ranges):
+            if math.isinf(r) or math.isnan(r) or r < scan.range_min or r > scan.range_max:
                 continue
 
             angle = scan.angle_min + (i * scan.angle_increment) + yaw
-            px = scan.ranges[i] * math.cos(angle)
-            py = scan.ranges[i] * math.sin(angle)
-            px += t.transform.translation.x 
-            py += t.transform.translation.y
+            px = r * math.cos(angle) + t.transform.translation.x
+            py = r * math.sin(angle) + t.transform.translation.y
             beam_p = coordinatesToPose(px, py, self.map_.info)
             if not poseOnMap(beam_p, self.map_.info):
                 continue
-            poses = inverseSensorModel(robot_p, beam_p)
-            for pose, value in poses:
+
+            for pose, value in inverseSensorModel(robot_p, beam_p):
                 cell = poseToCell(pose, self.map_.info)
-                self.probability_map_[cell] += prob2logodds(value) - prob2logodds(PRIOR_PROB)
-            
+                self.probability_map_[cell] = max(
+                    L_MIN, min(L_MAX, self.probability_map_[cell] + value)
+                )
 
     def timer_callback(self):
         self.map_.header.stamp = self.get_clock().now().to_msg()
-        self.map_.data = [int(logodds2prob(value) * 100) for value in self.probability_map_]
+        self.map_.data = [
+            -1 if value == L_PRIOR else int(logodds2prob(value) * 100)
+            for value in self.probability_map_
+        ]
         self.map_pub.publish(self.map_)
+
 
 def main():
     rclpy.init()
@@ -159,13 +184,6 @@ def main():
     node.destroy_node()
     rclpy.shutdown()
 
+
 if __name__ == "__main__":
     main()
-
-
-
-
-
-
-
-
