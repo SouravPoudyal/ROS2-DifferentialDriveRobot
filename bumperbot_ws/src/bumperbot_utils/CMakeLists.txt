@@ -9,6 +9,8 @@ endif()
 find_package(ament_cmake REQUIRED)
 ament_python_install_package(${PROJECT_NAME})
 
+find_package(visualization_msgs REQUIRED)
+
 install(PROGRAMS
   ${PROJECT_NAME}/trajectory_plotter.py
   ${PROJECT_NAME}/safety_stop.py
