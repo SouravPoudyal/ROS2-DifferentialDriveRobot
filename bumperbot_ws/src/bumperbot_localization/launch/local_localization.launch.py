@@ -10,6 +10,9 @@ from launch.actions import DeclareLaunchArgument
 
 def generate_launch_description():
 
+    use_sim_time = LaunchConfiguration("use_sim_time")
+    odom_topic = LaunchConfiguration("odom_topic")
+
     use_sim_time_arg = DeclareLaunchArgument("use_sim_time", default_value="true")
     odom_topic_arg = DeclareLaunchArgument("odom_topic",
                                        default_value="bumperbot_controller/odom_noisy")
@@ -30,13 +33,28 @@ def generate_launch_description():
         name="ekf_filter_node",
         output="screen",
         parameters=[os.path.join(get_package_share_directory("bumperbot_localization"), "config", "ekf.yaml"),
-                {"use_sim_time": LaunchConfiguration("use_sim_time"),
-                 "odom0": LaunchConfiguration("odom_topic")}],
+                {"use_sim_time": use_sim_time,
+                 "odom0": "bumperbot_controller/odom_ekf",
+                 },
+        ],
     )
     imu_republisher_py = Node(
         package="bumperbot_localization",
         executable="imu_republisher.py",
+        parameters=[{"use_sim_time": use_sim_time}],
     )
+
+    odom_republisher = Node(
+            package="bumperbot_localization",
+            executable="odom_republisher.py",
+            parameters=[{
+                "use_sim_time": use_sim_time,
+                "input_topic": odom_topic,
+                "output_topic": "bumperbot_controller/odom_ekf",
+                "child_frame_id": "base_footprint_ekf",
+            }],
+            output="screen",
+        )
 
     return LaunchDescription([
         use_sim_time_arg,
@@ -44,5 +62,6 @@ def generate_launch_description():
         static_transform_publisher,
         robot_localization,
         imu_republisher_py,
+        odom_republisher,
 
     ])

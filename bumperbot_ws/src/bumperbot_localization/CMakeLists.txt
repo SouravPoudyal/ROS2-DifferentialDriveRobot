@@ -15,6 +15,7 @@ find_package(sensor_msgs REQUIRED)
 install(PROGRAMS
   ${PROJECT_NAME}/odometry_motion_model.py
   ${PROJECT_NAME}/imu_republisher.py
+  ${PROJECT_NAME}/odom_republisher.py
   DESTINATION lib/${PROJECT_NAME}
 )
 
