@@ -24,18 +24,18 @@ class NoisyController(SimpleController):
 
     def __init__(self):
         super().__init__()
-        
+
         self.odom_msg.child_frame_id = "base_footprint_ekf"
 
         # --- reading noise ---
-        self.declare_parameter("position_noise_std", 0.0)    # rad, jitter per sample
+        self.declare_parameter("position_noise_std", 0.0)      # rad, jitter per sample
         self.declare_parameter("increment_noise_ratio", 0.01)  # relative std of each increment
         self.declare_parameter("quantization_cpr", 1880.0)     # 0 = off
         self.declare_parameter("seed", -1)                     # -1 = random
 
         # --- telemetry timing ---
         self.declare_parameter("sample_rate_hz", 22.0)         # 0 = update on every message
-        self.declare_parameter("sample_jitter_s", 0.0097)       # std of the sample period
+        self.declare_parameter("sample_jitter_s", 0.0097)      # std of the sample period
 
         # --- velocity estimation ---
         self.declare_parameter("vel_filter_alpha", 0.6)        # per sample
@@ -52,8 +52,6 @@ class NoisyController(SimpleController):
         self.declare_parameter("velocity_noise_ratio", 0.2)    # relative std of the published speed, 0 = off
         self.declare_parameter("vel_cov_floor_v", 6e-6)        # m^2/s^2, odom vx covariance at rest
         self.declare_parameter("vel_cov_floor_w", 1.5e-3)      # rad^2/s^2, odom wz covariance at rest
-
-        
 
         p = lambda n: self.get_parameter(n).value
         self.pos_std = p("position_noise_std")
@@ -91,7 +89,7 @@ class NoisyController(SimpleController):
         self.cmd_target = [0.0, 0.0]
         self.cmd_ramped = [0.0, 0.0]
         self.cmd_filtered = [0.0, 0.0]
-        self.last_cmd_time = self.get_clock().now()
+        self.last_step_time = self.get_clock().now()
         if self.drive_wheels:
             self.create_timer(1.0 / p("command_rate_hz"), self.command_step)
 
@@ -105,6 +103,9 @@ class NoisyController(SimpleController):
     def vel_callback(self, msg: Twist):
         if not self.drive_wheels:
             return
+        self.last_cmd_time = self.get_clock().now()
+        self.is_stopped = False
+
         robot_speed = np.array([[msg.linear.x], [msg.angular.z]])
         ws = self.inv_conversion @ robot_speed          # [[right], [left]]
         target = [float(ws[1, 0]), float(ws[0, 0])]     # [left, right]
@@ -116,10 +117,23 @@ class NoisyController(SimpleController):
 
         self.cmd_target = target
 
+    def watchdog_callback(self):
+        if self.is_stopped or self.wheel_cmd_pub is None:
+            return
+        elapsed = (self.get_clock().now() - self.last_cmd_time).nanoseconds / 1e9
+        if elapsed > self.cmd_vel_timeout:
+            self.cmd_target = [0.0, 0.0]
+            self.cmd_ramped = [0.0, 0.0]
+            self.cmd_filtered = [0.0, 0.0]
+            stop_msg = Float64MultiArray()
+            stop_msg.data = [0.0, 0.0]
+            self.wheel_cmd_pub.publish(stop_msg)
+            self.is_stopped = True
+
     def command_step(self):
         now = self.get_clock().now()
-        dt = (now - self.last_cmd_time).nanoseconds / 1e9
-        self.last_cmd_time = now
+        dt = (now - self.last_step_time).nanoseconds / 1e9
+        self.last_step_time = now
 
         if dt <= 0.0:
             return
@@ -243,9 +257,12 @@ def main():
 
     try:
         rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == "__main__":

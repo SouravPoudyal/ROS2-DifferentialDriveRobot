@@ -56,23 +56,21 @@ class SafetyStop(Node):
                     self.state = State.DANGER
                     break
 
+        is_safety_stop = Bool()
+        is_safety_stop.data = (self.state == State.DANGER)
+        self.safety_stop_pub.publish(is_safety_stop)
+
         if self.state != self.prev_state:
-            is_safety_stop = Bool()
             if self.state == State.WARNING:
-                is_safety_stop.data = False
                 if not self.is_speed_reduced and self.decrease_speed_client.server_is_ready():
                     self.decrease_speed_client.send_goal_async(JoyTurbo.Goal())
                     self.is_speed_reduced = True
-            elif self.state == State.DANGER:
-                is_safety_stop.data = True
             elif self.state == State.FREE:
-                is_safety_stop.data = False
                 if self.is_speed_reduced and self.increase_speed_client.server_is_ready():
                     self.increase_speed_client.send_goal_async(JoyTurbo.Goal())
                     self.is_speed_reduced = False
 
             self.prev_state = self.state
-            self.safety_stop_pub.publish(is_safety_stop)
 
 
 def main():
