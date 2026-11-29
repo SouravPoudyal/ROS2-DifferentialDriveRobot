@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 from enum import Enum
 import math
-import time
 
 import rclpy
 from rclpy.action import ActionClient
@@ -43,14 +42,6 @@ class SafetyStop(Node):
         self.decrease_speed_client = ActionClient(self, JoyTurbo, "joy_turbo_decrease")
         self.increase_speed_client = ActionClient(self, JoyTurbo, "joy_turbo_increase")
 
-        while not self.decrease_speed_client.wait_for_server(timeout_sec=1.0) and rclpy.ok():
-            self.get_logger().warn("Action /joy_turbo_decrease not available, waiting...")
-            time.sleep(1.0)
-
-        while not self.increase_speed_client.wait_for_server(timeout_sec=1.0) and rclpy.ok():
-            self.get_logger().warn("Action /joy_turbo_increase not available, waiting...")
-            time.sleep(1.0)
-
         self.state = State.FREE
         self.prev_state = State.FREE
         self.is_speed_reduced = False
@@ -69,14 +60,14 @@ class SafetyStop(Node):
             is_safety_stop = Bool()
             if self.state == State.WARNING:
                 is_safety_stop.data = False
-                if not self.is_speed_reduced:
+                if not self.is_speed_reduced and self.decrease_speed_client.server_is_ready():
                     self.decrease_speed_client.send_goal_async(JoyTurbo.Goal())
                     self.is_speed_reduced = True
             elif self.state == State.DANGER:
                 is_safety_stop.data = True
             elif self.state == State.FREE:
                 is_safety_stop.data = False
-                if self.is_speed_reduced:
+                if self.is_speed_reduced and self.increase_speed_client.server_is_ready():
                     self.increase_speed_client.send_goal_async(JoyTurbo.Goal())
                     self.is_speed_reduced = False
 
@@ -89,9 +80,12 @@ def main():
     node = SafetyStop()
     try:
         rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == "__main__":
