@@ -4,7 +4,7 @@ import rclpy
 from rclpy.node import Node
 from nav_msgs.msg import OccupancyGrid, MapMetaData
 from sensor_msgs.msg import LaserScan
-from tf2_ros import Buffer, TransformListener, LookupException, ExtrapolationException
+from tf2_ros import Buffer, TransformListener, LookupException, ExtrapolationException, TransformException
 from tf_transformations import euler_from_quaternion
 
 
@@ -133,7 +133,7 @@ class MappingWithKnownPoses(Node):
             t = self.tf_buffer.lookup_transform(
                 self.map_.header.frame_id, scan.header.frame_id, scan.header.stamp
             )
-        except (LookupException, ExtrapolationException):
+        except TransformException:
             self.get_logger().warning("Unable to transform between /odom and laser frame at scan timestamp")
             return
 
