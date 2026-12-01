@@ -10,13 +10,32 @@ class ImuRepublisher(Node):
         super().__init__("imu_republisher_node")
         self.imu_pub = self.create_publisher(Imu, "imu_ekf", 10)
         self.imu_sub = self.create_subscription(Imu, "imu", self.imu_callback, 10)
+        self.declare_parameter("frame_id", "imu_link")
+        self.frame_id = self.get_parameter("frame_id").value
+        self.calib_samples = []
+        self.bias_z = 0.0
+        self.calibrated = False
 
     def imu_callback(self, imu):
-        imu.header.frame_id = "imu_link_ekf"
-        for i in (0, 4, 8):                                # xx, yy, zz of each 3x3 matrix
+        if not self.calibrated:
+            self.calib_samples.append(imu.angular_velocity.z)
+            if len(self.calib_samples) >= 100:
+                self.bias_z = sum(self.calib_samples) / len(self.calib_samples)
+                self.calibrated = True
+                self.get_logger().info(f"IMU Z-gyro bias calibrated: {self.bias_z:.6f} rad/s")
+            return
+
+        imu.header.frame_id = self.frame_id
+        imu.angular_velocity.z -= self.bias_z
+
+        for i in (0, 4, 8):
             imu.orientation_covariance[i] = 1e-4
-            imu.angular_velocity_covariance[i] = 1e-6
             imu.linear_acceleration_covariance[i] = 1e-3
+
+        imu.angular_velocity_covariance[0] = 1e-4
+        imu.angular_velocity_covariance[4] = 1e-4
+        imu.angular_velocity_covariance[8] = 1e-3  # matches stddev=0.021 + bias
+
         self.imu_pub.publish(imu)
 
 
