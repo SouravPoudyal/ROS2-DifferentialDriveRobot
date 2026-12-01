@@ -22,6 +22,8 @@ def generate_launch_description():
 
     use_lidar_arg = DeclareLaunchArgument("use_lidar", default_value="auto")
 
+    use_ekf_tf_arg = DeclareLaunchArgument("use_ekf_tf", default_value="false")
+
     lidar_connected = "true" if os.path.exists("/dev/rplidar") else "false"
 
     start_lidar = PythonExpression([
@@ -79,7 +81,7 @@ def generate_launch_description():
             "wheel_separation": LaunchConfiguration("wheel_separation"),
             "controllers_file": os.path.join(ctrl_dir, "config", "bumperbot_controllers_real.yaml"),
             "use_simple_controller": LaunchConfiguration("use_simple_controller"),
-            "odom_child_frame": "base_footprint_ekf",
+            "use_ekf_tf": LaunchConfiguration("use_ekf_tf"),
         }.items())   
 
     return LaunchDescription([
@@ -87,6 +89,7 @@ def generate_launch_description():
         wheel_separation_arg,
         use_simple_controller_arg,
         use_lidar_arg,
+        use_ekf_tf_arg,
         robot_state_publisher,
         controller_manager,
         mpu6050,

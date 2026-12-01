@@ -74,7 +74,10 @@ def generate_launch_description():
 
     real = IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(bringup_dir, "launch", "real_robot.launch.py")),
-            launch_arguments={"use_lidar": use_lidar}.items(),
+            launch_arguments={"use_lidar": use_lidar,
+                              "use_ekf_tf": LaunchConfiguration("use_ekf_tf"),
+                              "use_simple_controller": LaunchConfiguration("use_simple_controller"),
+                              }.items(),
             condition=UnlessCondition(use_sim))
 
     joystick = IncludeLaunchDescription(
