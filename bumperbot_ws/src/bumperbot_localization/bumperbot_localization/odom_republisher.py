@@ -9,7 +9,7 @@ class OdomRepublisher(Node):
         super().__init__("odom_republisher_node")
         self.declare_parameter("input_topic", "bumperbot_controller/odom")
         self.declare_parameter("output_topic", "bumperbot_controller/odom_ekf")
-        self.declare_parameter("child_frame_id", "base_footprint_ekf")
+        self.declare_parameter("child_frame_id", "base_footprint")
 
         input_topic = self.get_parameter("input_topic").value
         output_topic = self.get_parameter("output_topic").value

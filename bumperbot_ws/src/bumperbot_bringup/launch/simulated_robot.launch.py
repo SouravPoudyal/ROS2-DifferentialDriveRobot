@@ -24,6 +24,7 @@ def generate_launch_description():
     world_name_arg = DeclareLaunchArgument("world_name", default_value="empty")
 
     declares = [DeclareLaunchArgument(k, default_value=v) for k, v in NOISY_DEFAULTS.items()]
+    use_ekf_tf_arg = DeclareLaunchArgument("use_ekf_tf", default_value="false")
 
     gazebo = IncludeLaunchDescription(
     PythonLaunchDescriptionSource(os.path.join(desc_dir, "launch", "gazebo.launch.py")),
@@ -32,6 +33,7 @@ def generate_launch_description():
     controller = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(os.path.join(ctrl_dir, "launch", "controller.launch.py")),
         launch_arguments={"use_sim_time": "true",
+                          "use_ekf_tf": LaunchConfiguration("use_ekf_tf"),
                           **{k: LaunchConfiguration(k) for k in NOISY_DEFAULTS}}.items())
 
-    return LaunchDescription([world_name_arg] + declares + [gazebo, controller])
+    return LaunchDescription([world_name_arg] + declares + [use_ekf_tf_arg] + [gazebo, controller])

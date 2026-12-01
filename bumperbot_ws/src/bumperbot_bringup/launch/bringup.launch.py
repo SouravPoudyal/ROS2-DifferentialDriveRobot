@@ -60,11 +60,17 @@ def generate_launch_description():
         description="World in bumperbot_description/worlds, without .world")
     
     noisy_declares = [DeclareLaunchArgument(k, default_value=v) for k, v in NOISY_DEFAULTS.items()]
+
+    use_ekf_tf_arg = DeclareLaunchArgument("use_ekf_tf", default_value="false")
     
     simulated = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(os.path.join(bringup_dir, "launch", "simulated_robot.launch.py")),
-        launch_arguments={"world_name": LaunchConfiguration("world_name")}.items(),
-        condition=IfCondition(use_sim))
+    PythonLaunchDescriptionSource(os.path.join(bringup_dir, "launch", "simulated_robot.launch.py")),
+    launch_arguments={
+        "world_name": LaunchConfiguration("world_name"),
+        **{k: LaunchConfiguration(k) for k in NOISY_DEFAULTS},
+        "use_ekf_tf": LaunchConfiguration("use_ekf_tf"),
+    }.items(),
+    condition=IfCondition(use_sim))
 
     real = IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(bringup_dir, "launch", "real_robot.launch.py")),
@@ -94,10 +100,14 @@ def generate_launch_description():
         "'.lower() == 'true') else 'bumperbot_controller/odom'"])
 
     localization = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource([PathJoinSubstitution([
-            FindPackageShare("bumperbot_localization"), "launch", "local_localization.launch.py"])]),
-        launch_arguments={"use_sim_time": use_sim, "odom_topic": odom_topic}.items(),
-        condition=IfCondition(use_localization))
+            PythonLaunchDescriptionSource([PathJoinSubstitution([
+                FindPackageShare("bumperbot_localization"), "launch", "local_localization.launch.py"])]),
+            launch_arguments={
+                "use_sim_time": use_sim,
+                "odom_topic": odom_topic,
+                "use_ekf_tf": LaunchConfiguration("use_ekf_tf"),
+            }.items(),
+            condition=IfCondition(use_localization))
 
     trajectory = IncludeLaunchDescription(
         PythonLaunchDescriptionSource([PathJoinSubstitution([
@@ -117,6 +127,7 @@ def generate_launch_description():
         use_trajectory_arg,
         world_name_arg,
         use_lidar_arg,
+        use_ekf_tf_arg,
         *noisy_declares,
         simulated,
         real,

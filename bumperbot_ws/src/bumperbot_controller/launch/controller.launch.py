@@ -17,14 +17,18 @@ NOISY_DEFAULTS = {
 }
 
 
-def spawner(name, controllers_file):
+# Update spawner() helper to accept an optional override file:
+def spawner(name, controllers_file, override_file=None):
+    args = [name,
+            "--controller-manager", "/controller_manager",
+            "--controller-manager-timeout", "60",
+            "--param-file", controllers_file]
+    if override_file:
+        args += ["--param-file", override_file]
     return Node(
         package="controller_manager",
         executable="spawner",
-        arguments=[name,
-                   "--controller-manager", "/controller_manager",
-                   "--controller-manager-timeout", "60",
-                   "--param-file", controllers_file],
+        arguments=args,
         output="screen",
     )
 
@@ -37,6 +41,12 @@ def launch_setup(context, *args, **kwargs):
     use_noisy = requested_noisy and use_sim_time
     controllers_file = cfg("controllers_file")
 
+    use_ekf_tf = cfg("use_ekf_tf").lower() == "true"
+    override_file = os.path.join(
+        get_package_share_directory("bumperbot_controller"),
+        "config", "disable_odom_tf.yaml"
+    ) if use_ekf_tf else None
+
     with open(controllers_file, "r") as f:
         ctrl_yaml = (
             yaml.safe_load(f)
@@ -48,7 +58,7 @@ def launch_setup(context, *args, **kwargs):
         "wheel_radius": float(ctrl_yaml.get("wheel_radius", cfg("wheel_radius"))),
         "wheel_separation": float(ctrl_yaml.get("wheel_separation", cfg("wheel_separation"))),
         "odom_child_frame": cfg("odom_child_frame") or ctrl_yaml.get("base_frame_id", "base_footprint"),
-        "enable_odom_tf": bool(ctrl_yaml.get("enable_odom_tf", True)),
+        "enable_odom_tf": False if use_ekf_tf else bool(ctrl_yaml.get("enable_odom_tf", True)),
         "pose_covariance_diagonal": [
             float(v) for v in ctrl_yaml.get(
                 "pose_covariance_diagonal",
@@ -117,7 +127,7 @@ def launch_setup(context, *args, **kwargs):
             parameters=[{"use_sim_time": use_sim_time}],
             output="screen",
         )
-        actions += [spawner("bumperbot_controller", controllers_file), relay]
+        actions += [spawner("bumperbot_controller", controllers_file, override_file), relay]
         if use_noisy:
             actions.append(Node(
                 package="bumperbot_controller",
@@ -131,6 +141,9 @@ def launch_setup(context, *args, **kwargs):
                     "quantization_cpr": float(cfg("noise_cpr")),
                     "sample_rate_hz": float(cfg("sample_rate_hz")),
                     "sample_jitter_s": float(cfg("sample_jitter_s")),
+                    "left_gain": float(cfg("left_gain")),
+                    "right_gain": float(cfg("right_gain")),
+                    "velocity_noise_ratio": float(cfg("velocity_noise_ratio")),
                     "seed": int(cfg("noise_seed")),
                     "odom_topic": "bumperbot_controller/odom_noisy",
                 }],
@@ -153,5 +166,6 @@ def generate_launch_description():
         DeclareLaunchArgument("use_noisy", default_value="false",
                               description="Run the noise-injecting controller (simulation only)"),
         *[DeclareLaunchArgument(k, default_value=v) for k, v in NOISY_DEFAULTS.items()],
+        DeclareLaunchArgument("use_ekf_tf", default_value="false"),
         OpaqueFunction(function=launch_setup),
     ])
