@@ -34,7 +34,7 @@ class ImuRepublisher(Node):
 
         imu.angular_velocity_covariance[0] = 1e-4
         imu.angular_velocity_covariance[4] = 1e-4
-        imu.angular_velocity_covariance[8] = 1e-3  # matches stddev=0.021 + bias
+        imu.angular_velocity_covariance[8] = 0.01  # matches stddev=0.021 + bias
 
         self.imu_pub.publish(imu)
 

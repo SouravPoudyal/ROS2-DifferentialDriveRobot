@@ -22,6 +22,12 @@ class OdomRepublisher(Node):
 
     def odom_callback(self, msg: Odometry):
         msg.child_frame_id = self.child_frame_id
+
+        # Gate yaw-rate covariance by motion:
+        # tight when parked (stops gyro drift), loose when moving (lets IMU reject wheel slip/bias)
+        moving = abs(msg.twist.twist.linear.x) > 0.01 or abs(msg.twist.twist.angular.z) > 0.01
+        msg.twist.covariance[35] = 0.3 if moving else 0.001
+
         self.odom_pub.publish(msg)
 
 
