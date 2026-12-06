@@ -118,7 +118,6 @@ class TrajectoryPlotter(Node):
         pose.pose.position.y = y
         pose.pose.orientation.z = math.sin(th / 2.0)
         pose.pose.orientation.w = math.cos(th / 2.0)
-        self.path.header.stamp = msg.header.stamp
         self.path.poses.append(pose)
 
         extra = len(self.path.poses) - self.max_poses
