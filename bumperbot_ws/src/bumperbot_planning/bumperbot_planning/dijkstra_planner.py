@@ -5,7 +5,7 @@ import math
 
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, QoSProfile
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from geometry_msgs.msg import Pose, PoseStamped
 from nav_msgs.msg import OccupancyGrid, Path
 from tf2_ros import Buffer, TransformException, TransformListener
@@ -35,14 +35,20 @@ class DijkstraPlanner(Node):
     def __init__(self):
         super().__init__("dijkstra_node")
 
-        self.declare_parameter("map_topic", "/map")
+        self.declare_parameter("map_topic", "/costmap/costmap")
+        self.declare_parameter("path_topic", "/dijkstra/path")
         self.declare_parameter("allow_diagonal", True)
-        self.declare_parameter("lethal_cost", 99)
-        self.declare_parameter("visited_pub_interval", 100)
+        self.declare_parameter("lethal_cost", 99)       # 99 = inscribed, 100 = lethal
+        self.declare_parameter("cost_weight", 0.2)      # Scales 1..98 inflation costs vs 1.0 step
+        self.declare_parameter("allow_unknown", False)  # True allows traversing -1 cells
+        self.declare_parameter("visited_pub_interval", 500)
 
         map_topic = self.get_parameter("map_topic").get_parameter_value().string_value
+        path_topic = self.get_parameter("path_topic").get_parameter_value().string_value
         self.allow_diagonal = self.get_parameter("allow_diagonal").get_parameter_value().bool_value
         self.lethal_cost = self.get_parameter("lethal_cost").get_parameter_value().integer_value
+        self.cost_weight = self.get_parameter("cost_weight").get_parameter_value().double_value
+        self.allow_unknown = self.get_parameter("allow_unknown").get_parameter_value().bool_value
         self.visited_pub_interval = (
             self.get_parameter("visited_pub_interval").get_parameter_value().integer_value
         )
@@ -50,52 +56,73 @@ class DijkstraPlanner(Node):
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
 
+        # nav2_costmap_2d publishes with TRANSIENT_LOCAL + RELIABLE; depth=1 avoids stale queues
+        costmap_qos = QoSProfile(
+            depth=1,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+            reliability=ReliabilityPolicy.RELIABLE,
+        )
         latched_qos = QoSProfile(depth=10, durability=DurabilityPolicy.TRANSIENT_LOCAL)
 
         self.map_sub = self.create_subscription(
-            OccupancyGrid, map_topic, self.map_callback, latched_qos
+            OccupancyGrid, map_topic, self.map_callback, costmap_qos
         )
         self.pose_sub = self.create_subscription(
             PoseStamped, "/goal_pose", self.goal_callback, 10
         )
 
-        self.path_pub = self.create_publisher(Path, "/dijkstra/path", latched_qos)
+        self.path_pub = self.create_publisher(Path, path_topic, latched_qos)
         self.map_pub = self.create_publisher(OccupancyGrid, "/dijkstra/visited_map", latched_qos)
 
         self.map_ = None
         self.visited_map_ = OccupancyGrid()
+        self._map_logged = False
 
         self.get_logger().info(
-            f"DijkstraPlanner initialized (map_topic='{map_topic}', allow_diagonal={self.allow_diagonal})"
+            f"DijkstraPlanner initialized (map_topic='{map_topic}', "
+            f"lethal_cost={self.lethal_cost}, cost_weight={self.cost_weight})"
         )
 
     def map_callback(self, map_msg: OccupancyGrid):
-        self.map_ = map_msg
-        self.visited_map_.header.frame_id = map_msg.header.frame_id
-        self.visited_map_.info = map_msg.info
-        self.visited_map_.data = [-1] * (map_msg.info.height * map_msg.info.width)
-        self.get_logger().info(
-            f"Map received ({map_msg.info.width}x{map_msg.info.height} @ {map_msg.info.resolution:.3f} m/px)"
+        # Log only on initial receipt or if grid dimensions change (avoids 1 Hz spam)
+        dims_changed = (
+            self.map_ is None
+            or map_msg.info.width != self.map_.info.width
+            or map_msg.info.height != self.map_.info.height
         )
+        self.map_ = map_msg
+        if not self._map_logged or dims_changed:
+            self._map_logged = True
+            self.get_logger().info(
+                f"Costmap received ({map_msg.info.width}x{map_msg.info.height} "
+                f"@ {map_msg.info.resolution:.3f} m/px, frame='{map_msg.header.frame_id}')"
+            )
 
     def goal_callback(self, pose: PoseStamped):
         if self.map_ is None:
-            self.get_logger().error("No map received!")
+            self.get_logger().error("No costmap received yet!")
             return
 
-        if pose.header.frame_id and pose.header.frame_id != self.map_.header.frame_id:
+        # Snapshot current costmap so dimensions/data stay consistent during planning
+        costmap = self.map_
+
+        if pose.header.frame_id and pose.header.frame_id != costmap.header.frame_id:
             self.get_logger().warn(
-                f"Goal frame '{pose.header.frame_id}' differs from map frame '{self.map_.header.frame_id}'."
+                f"Goal frame '{pose.header.frame_id}' differs from costmap frame '{costmap.header.frame_id}'."
             )
 
-        self.visited_map_.data = [-1] * (self.visited_map_.info.height * self.visited_map_.info.width)
+        self.visited_map_.header.frame_id = costmap.header.frame_id
+        self.visited_map_.info = costmap.info
+        self.visited_map_.data = [-1] * (costmap.info.height * costmap.info.width)
 
         try:
             map_to_base_tf = self.tf_buffer.lookup_transform(
-                self.map_.header.frame_id, "base_footprint", rclpy.time.Time()
+                costmap.header.frame_id, "base_footprint", rclpy.time.Time()
             )
         except TransformException as ex:
-            self.get_logger().error(f"Could not transform from map to base_footprint: {ex}")
+            self.get_logger().error(
+                f"Could not transform from {costmap.header.frame_id} to base_footprint: {ex}"
+            )
             return
 
         map_to_base_pose = Pose()
@@ -103,7 +130,7 @@ class DijkstraPlanner(Node):
         map_to_base_pose.position.y = map_to_base_tf.transform.translation.y
         map_to_base_pose.orientation = map_to_base_tf.transform.rotation
 
-        path = self.plan(map_to_base_pose, pose.pose)
+        path = self.plan(costmap, map_to_base_pose, pose.pose)
 
         if path.poses:
             self.get_logger().info(f"Shortest path found ({len(path.poses)} waypoints)!")
@@ -111,7 +138,7 @@ class DijkstraPlanner(Node):
         else:
             self.get_logger().warn("No path found to the goal.")
 
-    def plan(self, start: Pose, goal: Pose) -> Path:
+    def plan(self, costmap: OccupancyGrid, start: Pose, goal: Pose) -> Path:
         explore_directions = [
             (-1, 0, 1.0),
             (1, 0, 1.0),
@@ -129,18 +156,21 @@ class DijkstraPlanner(Node):
 
         path = Path()
         now = self.get_clock().now().to_msg()
-        path.header.frame_id = self.map_.header.frame_id
+        path.header.frame_id = costmap.header.frame_id
         path.header.stamp = now
 
-        start_node = self.world_to_grid(start)
-        goal_node = self.world_to_grid(goal)
+        start_node = self.world_to_grid(costmap, start)
+        goal_node = self.world_to_grid(costmap, goal)
 
-        if not self.pose_on_map(start_node) or not self.pose_on_map(goal_node):
-            self.get_logger().warn("Start or goal pose is outside map bounds.")
+        if not self.pose_on_map(costmap, start_node) or not self.pose_on_map(costmap, goal_node):
+            self.get_logger().warn("Start or goal pose is outside costmap bounds.")
             return path
 
-        if not self.is_cell_free(goal_node):
-            self.get_logger().warn("Goal cell is occupied or unknown.")
+        if not self.is_cell_free(costmap, goal_node):
+            goal_cost = costmap.data[self.pose_to_cell(costmap, goal_node)]
+            self.get_logger().warn(
+                f"Goal cell is blocked (cost={goal_cost}, lethal_cost={self.lethal_cost})."
+            )
             return path
 
         pending_nodes = []
@@ -155,11 +185,10 @@ class DijkstraPlanner(Node):
             active_node = heapq.heappop(pending_nodes)
             active_key = (active_node.x, active_node.y)
 
-            # Skip stale priority queue entries (lazy deletion)
             if active_node.cost > best_cost.get(active_key, float("inf")):
                 continue
 
-            self.visited_map_.data[self.pose_to_cell(active_node)] = 10
+            self.visited_map_.data[self.pose_to_cell(costmap, active_node)] = 10
             expansions += 1
             if self.visited_pub_interval > 0 and expansions % self.visited_pub_interval == 0:
                 self.visited_map_.header.stamp = self.get_clock().now().to_msg()
@@ -171,19 +200,21 @@ class DijkstraPlanner(Node):
 
             for dir_x, dir_y, step_cost in explore_directions:
                 new_node = active_node + (dir_x, dir_y)
-                if not self.pose_on_map(new_node) or not self.is_cell_free(new_node):
+                if not self.pose_on_map(costmap, new_node) or not self.is_cell_free(costmap, new_node):
                     continue
 
-                # Prevent diagonal corner-cutting through adjacent obstacle cells
+                # Prevent diagonal corner-cutting through adjacent lethal/inscribed cells
                 if dir_x != 0 and dir_y != 0:
                     if not (
-                        self.is_cell_free(GraphNode(active_node.x + dir_x, active_node.y))
-                        and self.is_cell_free(GraphNode(active_node.x, active_node.y + dir_y))
+                        self.is_cell_free(costmap, GraphNode(active_node.x + dir_x, active_node.y))
+                        and self.is_cell_free(costmap, GraphNode(active_node.x, active_node.y + dir_y))
                     ):
                         continue
 
-                cell_cost = self.map_.data[self.pose_to_cell(new_node)]
-                new_cost = active_node.cost + step_cost + cell_cost
+                raw_cost = costmap.data[self.pose_to_cell(costmap, new_node)]
+                # Treat unknown (-1) as neutral penalty if allow_unknown is enabled
+                cell_penalty = max(0, raw_cost) * self.cost_weight
+                new_cost = active_node.cost + step_cost + cell_penalty
                 new_key = (new_node.x, new_node.y)
 
                 if new_cost < best_cost.get(new_key, float("inf")):
@@ -192,7 +223,6 @@ class DijkstraPlanner(Node):
                     new_node.prev = active_node
                     heapq.heappush(pending_nodes, new_node)
 
-        # Publish final explored region
         self.visited_map_.header.stamp = self.get_clock().now().to_msg()
         self.map_pub.publish(self.visited_map_)
 
@@ -201,43 +231,45 @@ class DijkstraPlanner(Node):
 
         while active_node is not None and rclpy.ok():
             pose_stamped = PoseStamped()
-            pose_stamped.header.frame_id = self.map_.header.frame_id
+            pose_stamped.header.frame_id = costmap.header.frame_id
             pose_stamped.header.stamp = now
-            pose_stamped.pose = self.grid_to_world(active_node)
+            pose_stamped.pose = self.grid_to_world(costmap, active_node)
             path.poses.append(pose_stamped)
             active_node = active_node.prev
 
         path.poses.reverse()
         return path
 
-    def pose_on_map(self, node: GraphNode) -> bool:
-        return 0 <= node.x < self.map_.info.width and 0 <= node.y < self.map_.info.height
+    def pose_on_map(self, costmap: OccupancyGrid, node: GraphNode) -> bool:
+        return 0 <= node.x < costmap.info.width and 0 <= node.y < costmap.info.height
 
-    def is_cell_free(self, node: GraphNode) -> bool:
-        cell_cost = self.map_.data[self.pose_to_cell(node)]
-        return 0 <= cell_cost < self.lethal_cost
+    def is_cell_free(self, costmap: OccupancyGrid, node: GraphNode) -> bool:
+        cell_cost = costmap.data[self.pose_to_cell(costmap, node)]
+        if cell_cost < 0:
+            return self.allow_unknown
+        return cell_cost < self.lethal_cost
 
-    def world_to_grid(self, pose: Pose) -> GraphNode:
+    def world_to_grid(self, costmap: OccupancyGrid, pose: Pose) -> GraphNode:
         grid_x = math.floor(
-            (pose.position.x - self.map_.info.origin.position.x) / self.map_.info.resolution
+            (pose.position.x - costmap.info.origin.position.x) / costmap.info.resolution
         )
         grid_y = math.floor(
-            (pose.position.y - self.map_.info.origin.position.y) / self.map_.info.resolution
+            (pose.position.y - costmap.info.origin.position.y) / costmap.info.resolution
         )
         return GraphNode(grid_x, grid_y)
 
-    def grid_to_world(self, node: GraphNode) -> Pose:
+    def grid_to_world(self, costmap: OccupancyGrid, node: GraphNode) -> Pose:
         pose = Pose()
         pose.position.x = (
-            (node.x + 0.5) * self.map_.info.resolution + self.map_.info.origin.position.x
+            (node.x + 0.5) * costmap.info.resolution + costmap.info.origin.position.x
         )
         pose.position.y = (
-            (node.y + 0.5) * self.map_.info.resolution + self.map_.info.origin.position.y
+            (node.y + 0.5) * costmap.info.resolution + costmap.info.origin.position.y
         )
         return pose
 
-    def pose_to_cell(self, node: GraphNode) -> int:
-        return node.y * self.map_.info.width + node.x
+    def pose_to_cell(self, costmap: OccupancyGrid, node: GraphNode) -> int:
+        return node.y * costmap.info.width + node.x
 
 
 def main(args=None):
