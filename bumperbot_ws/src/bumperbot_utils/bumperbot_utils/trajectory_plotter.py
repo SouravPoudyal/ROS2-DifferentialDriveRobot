@@ -118,6 +118,7 @@ class TrajectoryPlotter(Node):
         pose.pose.position.y = y
         pose.pose.orientation.z = math.sin(th / 2.0)
         pose.pose.orientation.w = math.cos(th / 2.0)
+        self.path.header.stamp = msg.header.stamp
         self.path.poses.append(pose)
 
         extra = len(self.path.poses) - self.max_poses
@@ -134,9 +135,12 @@ def main():
     traj_plotter = TrajectoryPlotter()
     try:
         rclpy.spin(traj_plotter)
+    except KeyboardInterrupt:
+        pass
     finally:
         traj_plotter.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == "__main__":
