@@ -10,6 +10,7 @@ from sensor_msgs.msg import LaserScan
 from std_msgs.msg import Bool
 from twist_mux_msgs.action import JoyTurbo
 from visualization_msgs.msg import Marker, MarkerArray
+from geometry_msgs.msg import Twist
 
 
 class State(Enum):
@@ -26,6 +27,21 @@ class SafetyStop(Node):
         self.declare_parameter("warning_distance", 0.8)
         self.declare_parameter("scan_topic", "scan")
         self.declare_parameter("safety_stop_topic", "safety_stop")
+
+        self.declare_parameter("fov_deg", 120.0)
+        self.declare_parameter("forward_angle_deg", 180.0)
+        self.half_fov_rad = math.radians(
+            self.get_parameter("fov_deg").get_parameter_value().double_value / 2.0
+        )
+        self.forward_angle_rad = math.radians(
+            self.get_parameter("forward_angle_deg").get_parameter_value().double_value
+        )
+        self.nav_linear_x = 0.0
+        self.joy_linear_x = 0.0
+        self.nav_vel_time = 0.0
+        self.joy_vel_time = 0.0
+        self.create_subscription(Twist, "/cmd_vel", self.nav_vel_callback, 10)
+        self.create_subscription(Twist, "/joy_vel", self.joy_vel_callback, 10)
 
         self.danger_distance = self.get_parameter("danger_distance").get_parameter_value().double_value
         self.warning_distance = self.get_parameter("warning_distance").get_parameter_value().double_value
@@ -80,18 +96,40 @@ class SafetyStop(Node):
 
         self.zones.markers = [warning_zone, danger_zone]
 
+    def nav_vel_callback(self, msg: Twist):
+        self.nav_linear_x = msg.linear.x
+        self.nav_vel_time = self.get_clock().now().nanoseconds * 1e-9
+
+    def joy_vel_callback(self, msg: Twist):
+        self.joy_linear_x = msg.linear.x
+        self.joy_vel_time = self.get_clock().now().nanoseconds * 1e-9
+
     def laser_callback(self, msg: LaserScan):
         self.state = State.FREE
 
-        for range_value in msg.ranges:
-            if math.isfinite(range_value) and msg.range_min <= range_value <= self.warning_distance:
+        for i, range_value in enumerate(msg.ranges):
+            if not math.isfinite(range_value) or range_value < msg.range_min:
+                continue
+
+            angle = (msg.angle_min + i * msg.angle_increment) - self.forward_angle_rad
+            angle = math.atan2(math.sin(angle), math.cos(angle))  # wrap to [-pi, pi]
+            if abs(angle) > self.half_fov_rad:
+                continue
+
+            if range_value <= self.warning_distance:
                 self.state = State.WARNING
                 if range_value <= self.danger_distance:
                     self.state = State.DANGER
                     break
 
         is_safety_stop = Bool()
-        is_safety_stop.data = (self.state == State.DANGER)
+        # Only lock twist_mux when driving forward into a danger-zone obstacle;
+        # allows rotating in place toward a new goal or reversing away.
+        now = self.get_clock().now().nanoseconds * 1e-9
+        nav_fwd = (now - self.nav_vel_time < 0.5) and (self.nav_linear_x > 0.01)
+        joy_fwd = (now - self.joy_vel_time < 0.5) and (self.joy_linear_x > 0.01)
+        requesting_forward = nav_fwd or joy_fwd
+        is_safety_stop.data = (self.state == State.DANGER) and requesting_forward
         self.safety_stop_pub.publish(is_safety_stop)
 
         if self.state != self.prev_state:
