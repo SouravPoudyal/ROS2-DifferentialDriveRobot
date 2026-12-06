@@ -30,11 +30,15 @@ class SafetyStop(Node):
 
         self.declare_parameter("fov_deg", 120.0)
         self.declare_parameter("forward_angle_deg", 180.0)
+        self.declare_parameter("robot_half_width", 0.13)
         self.half_fov_rad = math.radians(
             self.get_parameter("fov_deg").get_parameter_value().double_value / 2.0
         )
         self.forward_angle_rad = math.radians(
             self.get_parameter("forward_angle_deg").get_parameter_value().double_value
+        )
+        self.robot_half_width = (
+            self.get_parameter("robot_half_width").get_parameter_value().double_value
         )
         self.nav_linear_x = 0.0
         self.joy_linear_x = 0.0
@@ -108,19 +112,24 @@ class SafetyStop(Node):
         self.state = State.FREE
 
         for i, range_value in enumerate(msg.ranges):
-            if not math.isfinite(range_value) or range_value < msg.range_min:
-                continue
+                if not math.isfinite(range_value) or range_value < msg.range_min:
+                    continue
 
-            angle = (msg.angle_min + i * msg.angle_increment) - self.forward_angle_rad
-            angle = math.atan2(math.sin(angle), math.cos(angle))  # wrap to [-pi, pi]
-            if abs(angle) > self.half_fov_rad:
-                continue
+                angle = (msg.angle_min + i * msg.angle_increment) - self.forward_angle_rad
+                angle = math.atan2(math.sin(angle), math.cos(angle))
 
-            if range_value <= self.warning_distance:
-                self.state = State.WARNING
-                if range_value <= self.danger_distance:
-                    self.state = State.DANGER
-                    break
+                # Forward (x) and lateral (y) distance in robot base frame
+                x = range_value * math.cos(angle)
+                y = range_value * math.sin(angle)
+
+                if x <= 0.0 or abs(y) > self.robot_half_width:
+                    continue
+
+                if x <= self.warning_distance:
+                    self.state = State.WARNING
+                    if x <= self.danger_distance:
+                        self.state = State.DANGER
+                        break
 
         is_safety_stop = Bool()
         # Only lock twist_mux when driving forward into a danger-zone obstacle;
