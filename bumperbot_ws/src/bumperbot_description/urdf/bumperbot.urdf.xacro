@@ -229,7 +229,7 @@
   <xacro:property name="cam_y" value="0.0"/>
   <xacro:property name="cam_z" value="0.068"/>      <!-- dropped ~20 mm so top edge sits flush under top plate -->
   <xacro:property name="cam_pitch" value="0.0"/>    <!-- ~0 deg (was +0.2618 / +15 deg) -->
-  <xacro:property name="cam_yaw" value="-0.18"/>    <!-- ~-10 deg to pull /scan left onto the box -->
+  <xacro:property name="cam_yaw" value="-0.15"/>    <!-- ~-10 deg to pull /scan left onto the box -->
 
   <material name="camera_green">
     <color rgba="0.05 0.45 0.15 1.0"/>
