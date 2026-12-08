@@ -67,6 +67,8 @@ def generate_launch_description():
     clock_msg = "ignition.msgs.Clock" if is_ignition else "gz.msgs.Clock"
     imu_msg = "ignition.msgs.IMU" if is_ignition else "gz.msgs.IMU"
     laser_msg = "ignition.msgs.LaserScan" if is_ignition else "gz.msgs.LaserScan"
+    image_msg = 'ignition.msgs.Image' if is_ignition else 'gz.msgs.Image'
+    camera_info_msg = 'ignition.msgs.CameraInfo' if is_ignition else 'gz.msgs.CameraInfo'
 
     gz_ros2_bridge = Node(
         package='ros_gz_bridge',
@@ -75,6 +77,8 @@ def generate_launch_description():
                    f'/imu@sensor_msgs/msg/Imu[{imu_msg}',
                    f'/model/bumperbot/odometry@nav_msgs/msg/Odometry[{odom_msg}',
                    f'/scan@sensor_msgs/msg/LaserScan[{laser_msg}',
+                   f'/camera/image_raw@sensor_msgs/msg/Image[{image_msg}',
+                   f'/camera/camera_info@sensor_msgs/msg/CameraInfo[{camera_info_msg}',
                    ],
         output='screen'
     )

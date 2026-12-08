@@ -222,5 +222,56 @@
     <parent link="base_link"/>
     <child link="laser_link"/>
     <origin xyz="0.0 0.0 0.1208" rpy="0 0 3.14" />
-  </joint>  
+  </joint>
+  
+<!-- Raspberry Pi Camera v2 Mount Parameters (relative to base_link) -->
+  <xacro:property name="cam_x" value="0.076"/>      <!-- pushed ~8 mm forward to clear front standoffs -->
+  <xacro:property name="cam_y" value="0.0"/>
+  <xacro:property name="cam_z" value="0.068"/>      <!-- dropped ~20 mm so top edge sits flush under top plate -->
+  <xacro:property name="cam_pitch" value="0.2618"/> <!-- +15 deg downward tilt -->
+
+  <material name="camera_green">
+    <color rgba="0.05 0.45 0.15 1.0"/>
+  </material>
+
+  <link name="camera_link">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="0.003"/>
+      <inertia ixx="3.00e-07" ixy="0.0" ixz="0.0"
+               iyy="1.64e-07" iyz="0.0"
+               izz="1.77e-07"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.009 0.025 0.024"/>
+        <!-- Replace <box .../> with your STL later:
+        <mesh filename="package://bumperbot_description/meshes/rpi_cam_v2.STL" scale="1 1 1"/>
+        -->
+      </geometry>
+      <material name="camera_green"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.009 0.025 0.024"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <joint name="camera_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="camera_link"/>
+    <origin xyz="${cam_x} ${cam_y} ${cam_z}" rpy="0 ${cam_pitch} 0"/>
+  </joint>
+
+  <!-- REP 103 Optical Frame (+Z forward, +X right, +Y down) -->
+  <link name="camera_optical_frame"/>
+
+  <joint name="camera_optical_joint" type="fixed">
+    <parent link="camera_link"/>
+    <child link="camera_optical_frame"/>
+    <origin xyz="0 0 0" rpy="-1.5708 0 -1.5708"/>
+  </joint>
 </robot>
