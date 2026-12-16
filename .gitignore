@@ -12,3 +12,6 @@ __pycache__/
 .idea/
 *.swp
 .DS_Store
+bumperbot_ws/src/bumperbot_vision/models/*.pt
+bumperbot_ws/src/bumperbot_vision/models/*.onnx
+bumperbot_ws/src/bumperbot_description/photos/

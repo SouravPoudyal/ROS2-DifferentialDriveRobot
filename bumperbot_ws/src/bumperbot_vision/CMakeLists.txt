@@ -16,6 +16,7 @@ find_package(tf2_ros REQUIRED)
 find_package(tf2_geometry_msgs REQUIRED)
 find_package(message_filters REQUIRED)
 find_package(OpenCV REQUIRED)
+find_package(vision_msgs REQUIRED)
 
 add_executable(lidar_camera_projection src/lidar_camera_projection.cpp)
 ament_target_dependencies(lidar_camera_projection
@@ -30,12 +31,30 @@ ament_target_dependencies(lidar_camera_projection
 )
 target_link_libraries(lidar_camera_projection ${OpenCV_LIBS})
 
+if(EXISTS "/usr/local/lib/libonnxruntime.so")
+  add_executable(yolo_opencv_dnn_node src/yolo_opencv_dnn_node.cpp)
+  target_include_directories(yolo_opencv_dnn_node PRIVATE /usr/local/include/onnxruntime)
+  ament_target_dependencies(yolo_opencv_dnn_node
+    rclcpp
+    sensor_msgs
+    vision_msgs
+    cv_bridge
+  )
+  target_link_libraries(yolo_opencv_dnn_node ${OpenCV_LIBS} /usr/local/lib/libonnxruntime.so)
+  install(TARGETS yolo_opencv_dnn_node DESTINATION lib/${PROJECT_NAME})
+else()
+  message(WARNING "libonnxruntime.so not found in /usr/local/lib — skipping yolo_opencv_dnn_node")
+endif()
 
 install(TARGETS
   lidar_camera_projection
   DESTINATION lib/${PROJECT_NAME}
 )
 
+install(PROGRAMS
+  scripts/yolo_ultralytics_node.py
+  DESTINATION lib/${PROJECT_NAME}
+)
 
 install(DIRECTORY
   config
