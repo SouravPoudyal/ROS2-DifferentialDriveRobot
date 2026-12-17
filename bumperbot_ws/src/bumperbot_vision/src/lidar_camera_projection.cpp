@@ -34,6 +34,8 @@ public:
       declare_parameter<std::string>("scan_topic", "/scan");
     const std::string output_topic =
       declare_parameter<std::string>("output_topic", "/vision/lidar_projection");
+    const std::string fallback_frame =
+      declare_parameter<std::string>("camera_frame", "camera_optical_frame");
 
     min_depth_ = declare_parameter<double>("min_depth", 0.15);
     max_depth_ = declare_parameter<double>("max_depth", 4.0);
@@ -50,16 +52,20 @@ public:
     tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
 
     info_sub_ = create_subscription<sensor_msgs::msg::CameraInfo>(
-      info_topic, rclcpp::SensorDataQoS(),
-      [this](const sensor_msgs::msg::CameraInfo::SharedPtr msg) {
-        if (!has_camera_info_) {
-          cam_model_.fromCameraInfo(msg);
-          has_camera_info_ = true;
-          RCLCPP_INFO(
-            get_logger(), "Loaded CameraInfo for frame '%s' (%dx%d)",
-            cam_model_.tfFrame().c_str(), msg->width, msg->height);
-        }
-      });
+          info_topic, rclcpp::SensorDataQoS(),
+          [this, fallback_frame](const sensor_msgs::msg::CameraInfo::SharedPtr msg) {
+            if (!has_camera_info_) {
+              sensor_msgs::msg::CameraInfo info = *msg;
+              if (info.header.frame_id.empty()) {
+                info.header.frame_id = fallback_frame;
+              }
+              cam_model_.fromCameraInfo(info);
+              has_camera_info_ = true;
+              RCLCPP_INFO(
+                get_logger(), "Loaded CameraInfo for frame '%s' (%dx%d)",
+                cam_model_.tfFrame().c_str(), info.width, info.height);
+            }
+          });
 
     image_pub_ = create_publisher<sensor_msgs::msg::Image>(output_topic, 10);
 
