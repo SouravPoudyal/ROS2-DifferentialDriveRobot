@@ -56,6 +56,7 @@ public:
     max_depth_ = declare_parameter<double>("max_depth", 6.0);
     inner_box_ratio_ = declare_parameter<double>("inner_box_ratio", 0.5);
     min_inlier_points_ = declare_parameter<int>("min_inlier_points", 2);
+    marker_lifetime_ = declare_parameter<double>("marker_lifetime", 1.5);
 
     tf_buffer_ = std::make_unique<tf2_ros::Buffer>(get_clock());
     tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
@@ -130,11 +131,12 @@ private:
       return;
     }
 
-    // 2. Look up camera -> target_frame (e.g., map) transform
+    // 2. Look up camera -> target_frame (e.g., map) transform at scan timestamp
     geometry_msgs::msg::TransformStamped tf_cam_to_target;
     try {
       tf_cam_to_target = tf_buffer_->lookupTransform(
-        target_frame_, camera_frame, tf2::TimePointZero);
+        target_frame_, camera_frame, scan_msg->header.stamp,
+        tf2::durationFromSec(0.1));
     } catch (const tf2::TransformException & ex) {
       RCLCPP_WARN_THROTTLE(
         get_logger(), *get_clock(), 2000,
@@ -181,9 +183,8 @@ private:
     out_array.header.frame_id = target_frame_;
 
     visualization_msgs::msg::MarkerArray marker_array;
-    visualization_msgs::msg::Marker clear_marker;
-    clear_marker.action = visualization_msgs::msg::Marker::DELETEALL;
-    marker_array.markers.push_back(clear_marker);
+    const builtin_interfaces::msg::Duration marker_life =
+      rclcpp::Duration::from_seconds(marker_lifetime_);
 
     int marker_id = 0;
     const double fx = cam_model_.fx() > 1e-3 ? cam_model_.fx() : 500.0;
@@ -252,7 +253,7 @@ private:
       }
       out_array.detections.push_back(det3d);
 
-      // 3D Cube marker on the map
+      // 3D Cube marker resting flush on the map plane (z = 0)
       visualization_msgs::msg::Marker box_marker;
       box_marker.header = out_array.header;
       box_marker.ns = "detections_3d";
@@ -263,13 +264,15 @@ private:
       box_marker.scale.x = std::min(est_w, 0.6);
       box_marker.scale.y = std::min(est_w, 0.6);
       box_marker.scale.z = 0.35;
+      box_marker.pose.position.z = box_marker.scale.z * 0.5;
       box_marker.color.r = 0.0f;
       box_marker.color.g = 0.9f;
       box_marker.color.b = 0.3f;
       box_marker.color.a = 0.6f;
+      box_marker.lifetime = marker_life;
       marker_array.markers.push_back(box_marker);
 
-      // Text label marker above the object
+      // Text label marker above the cube
       std::ostringstream text_ss;
       text_ss << label << " (" << std::fixed << std::setprecision(2) << med.depth << "m)";
 
@@ -280,18 +283,21 @@ private:
       text_marker.type = visualization_msgs::msg::Marker::TEXT_VIEW_FACING;
       text_marker.action = visualization_msgs::msg::Marker::ADD;
       text_marker.pose = det3d.bbox.center;
-      text_marker.pose.position.z += 0.35;
+      text_marker.pose.position.z = box_marker.scale.z + 0.30;
       text_marker.scale.z = 0.18;
       text_marker.color.r = 1.0f;
       text_marker.color.g = 1.0f;
       text_marker.color.b = 1.0f;
       text_marker.color.a = 1.0f;
       text_marker.text = text_ss.str();
+      text_marker.lifetime = marker_life;
       marker_array.markers.push_back(text_marker);
     }
 
     det3d_pub_->publish(out_array);
-    marker_pub_->publish(marker_array);
+    if (!marker_array.markers.empty()) {
+      marker_pub_->publish(marker_array);
+    }
   }
 
   std::string target_frame_;
@@ -299,6 +305,7 @@ private:
   double max_depth_{6.0};
   double inner_box_ratio_{0.5};
   int min_inlier_points_{2};
+  double marker_lifetime_{1.5};
 
   bool has_camera_info_{false};
   int img_width_{0};
