@@ -17,6 +17,7 @@ find_package(tf2_geometry_msgs REQUIRED)
 find_package(message_filters REQUIRED)
 find_package(OpenCV REQUIRED)
 find_package(vision_msgs REQUIRED)
+find_package(visualization_msgs REQUIRED)
 
 add_executable(lidar_camera_projection src/lidar_camera_projection.cpp)
 ament_target_dependencies(lidar_camera_projection
@@ -45,6 +46,25 @@ if(EXISTS "/usr/local/lib/libonnxruntime.so")
 else()
   message(WARNING "libonnxruntime.so not found in /usr/local/lib — skipping yolo_opencv_dnn_node")
 endif()
+
+add_executable(detection_lidar_fusion src/detection_lidar_fusion.cpp)
+ament_target_dependencies(detection_lidar_fusion
+  rclcpp
+  sensor_msgs
+  geometry_msgs
+  vision_msgs
+  visualization_msgs
+  image_geometry
+  tf2_ros
+  tf2_geometry_msgs
+  message_filters
+)
+target_link_libraries(detection_lidar_fusion ${OpenCV_LIBS})
+
+install(TARGETS
+  detection_lidar_fusion
+  DESTINATION lib/${PROJECT_NAME}
+)
 
 install(TARGETS
   lidar_camera_projection
