@@ -7,6 +7,7 @@
 #include <vector>
 
 #include <rclcpp/rclcpp.hpp>
+#include <std_msgs/msg/bool.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/laser_scan.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
@@ -52,6 +53,8 @@ public:
       declare_parameter<std::string>("output_markers_topic", "/vision/object_markers");
     const std::string output_floor_cloud_topic =
       declare_parameter<std::string>("output_floor_cloud_topic", "/vision/floor_obstacles");
+    const std::string safety_stop_topic =
+      declare_parameter<std::string>("safety_stop_topic", "/safety_stop");
     const std::string fallback_frame =
       declare_parameter<std::string>("camera_frame", "camera_optical_frame");
 
@@ -64,6 +67,10 @@ public:
     min_inlier_points_ = declare_parameter<int>("min_inlier_points", 2);
     marker_lifetime_ = declare_parameter<double>("marker_lifetime", 1.5);
     enable_ground_fallback_ = declare_parameter<bool>("enable_ground_fallback", true);
+    enable_safety_stop_ = declare_parameter<bool>("enable_safety_stop", true);
+    safety_stop_distance_ = declare_parameter<double>("safety_stop_distance", 0.50);
+    safety_stop_half_width_ = declare_parameter<double>("safety_stop_half_width", 0.22);
+    safety_stop_release_sec_ = declare_parameter<double>("safety_stop_release_sec", 1.0);
 
     tf_buffer_ = std::make_unique<tf2_ros::Buffer>(get_clock());
     tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
@@ -91,9 +98,9 @@ public:
     marker_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>(
       output_markers_topic, 10);
     floor_cloud_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>(
-      output_floor_cloud_topic, 10);
+      output_floor_cloud_topic, rclcpp::SensorDataQoS());
+    safety_stop_pub_ = create_publisher<std_msgs::msg::Bool>(safety_stop_topic, 10);
 
-    // BEST_EFFORT subscribers receive from both RELIABLE and BEST_EFFORT publishers
     det_sub_.subscribe(this, detections_topic, rmw_qos_profile_sensor_data);
     scan_sub_.subscribe(this, scan_topic, rmw_qos_profile_sensor_data);
 
@@ -105,11 +112,11 @@ public:
 
     RCLCPP_INFO(
       get_logger(),
-      "Fusing '%s' + '%s' -> '%s', '%s', '%s' (target='%s', ground_fallback=%s)",
+      "Fusing '%s' + '%s' -> '%s', '%s', '%s' (cloud_frame='%s', safety_stop=%s @ %.2fm)",
       detections_topic.c_str(), scan_topic.c_str(),
       output_detections_topic.c_str(), output_markers_topic.c_str(),
-      output_floor_cloud_topic.c_str(), target_frame_.c_str(),
-      enable_ground_fallback_ ? "true" : "false");
+      output_floor_cloud_topic.c_str(), base_frame_.c_str(),
+      enable_safety_stop_ ? "true" : "false", safety_stop_distance_);
   }
 
 private:
@@ -121,6 +128,7 @@ private:
     double u, double v,
     const geometry_msgs::msg::TransformStamped & tf_cam_to_base,
     geometry_msgs::msg::Point & pt_cam_out,
+    geometry_msgs::msg::Point & pt_base_out,
     double & depth_out) const
   {
     const cv::Point3d ray = cam_model_.projectPixelTo3dRay(cv::Point2d(u, v));
@@ -138,7 +146,6 @@ private:
     tf2::doTransform(ray_cam, ray_base, tf_cam_to_base);
 
     const double dz = ray_base.point.z - origin_base.point.z;
-    // Ray must point downward toward z = 0 floor plane
     if (dz >= -1e-3 || origin_base.point.z <= 0.01) {
       return false;
     }
@@ -152,6 +159,11 @@ private:
     pt_cam_out.y = t * ray.y;
     pt_cam_out.z = t * ray.z;
     depth_out = pt_cam_out.z;
+
+    geometry_msgs::msg::PointStamped hit_cam, hit_base;
+    hit_cam.point = pt_cam_out;
+    tf2::doTransform(hit_cam, hit_base, tf_cam_to_base);
+    pt_base_out = hit_base.point;
 
     return depth_out >= min_depth_ && depth_out <= max_ground_depth_;
   }
@@ -167,7 +179,6 @@ private:
     const std::string camera_frame = cam_model_.tfFrame();
     const std::string laser_frame = scan_msg->header.frame_id;
 
-    // 1. Static laser -> camera transform
     geometry_msgs::msg::TransformStamped tf_laser_to_cam;
     try {
       tf_laser_to_cam = tf_buffer_->lookupTransform(
@@ -180,7 +191,6 @@ private:
       return;
     }
 
-    // 2. Timestamped camera -> target_frame (e.g., map) transform
     geometry_msgs::msg::TransformStamped tf_cam_to_target;
     try {
       tf_cam_to_target = tf_buffer_->lookupTransform(
@@ -194,7 +204,6 @@ private:
       return;
     }
 
-    // 3. Static camera -> base_footprint transform for ground-plane fallback
     bool has_base_tf = false;
     geometry_msgs::msg::TransformStamped tf_cam_to_base;
     if (enable_ground_fallback_) {
@@ -210,7 +219,6 @@ private:
       }
     }
 
-    // 4. Project all valid LiDAR scan points into the camera image plane
     std::vector<ProjectedPoint> projected;
     projected.reserve(scan_msg->ranges.size());
 
@@ -242,7 +250,6 @@ private:
       }
     }
 
-    // 5. Fuse each 2D bounding box with LiDAR inliers or ground-plane fallback
     vision_msgs::msg::Detection3DArray out_array;
     out_array.header.stamp = scan_msg->header.stamp;
     out_array.header.frame_id = target_frame_;
@@ -251,7 +258,9 @@ private:
     const builtin_interfaces::msg::Duration marker_life =
       rclcpp::Duration::from_seconds(marker_lifetime_);
 
-    std::vector<geometry_msgs::msg::Point> floor_points;
+    // Floor obstacle points stored in base_frame_ so Nav2 range limits stay robot-centered
+    std::vector<geometry_msgs::msg::Point> floor_points_base;
+    bool hazard_in_bumper_zone = false;
 
     int marker_id = 0;
     const double fx = cam_model_.fx() > 1e-3 ? cam_model_.fx() : 500.0;
@@ -263,7 +272,6 @@ private:
       const double w = det2d.bbox.size_x;
       const double h = det2d.bbox.size_y;
 
-      // Crop horizontally to inner_box_ratio_ to avoid background wall bleed
       const double u_min = cx - 0.5 * w * inner_box_ratio_;
       const double u_max = cx + 0.5 * w * inner_box_ratio_;
       const double v_min = cy - 0.5 * h;
@@ -277,6 +285,7 @@ private:
       }
 
       geometry_msgs::msg::Point pt_cam_fused;
+      geometry_msgs::msg::Point pt_base_fused;
       double depth = 0.0;
       bool used_ground_fallback = false;
 
@@ -292,7 +301,9 @@ private:
       } else if (enable_ground_fallback_ && has_base_tf) {
         const double v_bottom = std::min(
           cy + 0.5 * h, static_cast<double>(img_height_ - 1));
-        if (!projectPixelToGround(cx, v_bottom, tf_cam_to_base, pt_cam_fused, depth)) {
+        if (!projectPixelToGround(
+            cx, v_bottom, tf_cam_to_base, pt_cam_fused, pt_base_fused, depth))
+        {
           continue;
         }
         used_ground_fallback = true;
@@ -331,22 +342,28 @@ private:
       }
       out_array.detections.push_back(det3d);
 
-      // Add a 3x3 point footprint at z = 0.08 m for Nav2 local_costmap obstacle_layer
       if (used_ground_fallback) {
+        // 3x3 point footprint in base_footprint at z = 0.08 m for Nav2 ObstacleLayer
         const double half_foot = std::min(est_w, 0.45) * 0.5;
         for (int dx = -1; dx <= 1; ++dx) {
           for (int dy = -1; dy <= 1; ++dy) {
             geometry_msgs::msg::Point fp;
-            fp.x = pt_target.point.x + dx * half_foot;
-            fp.y = pt_target.point.y + dy * half_foot;
+            fp.x = pt_base_fused.x + dx * half_foot;
+            fp.y = pt_base_fused.y + dy * half_foot;
             fp.z = 0.08;
-            floor_points.push_back(fp);
+            floor_points_base.push_back(fp);
           }
+        }
+
+        // Trigger safety stop if floor obstacle is inside front bumper danger zone
+        if (pt_base_fused.x >= 0.12 &&
+          pt_base_fused.x <= safety_stop_distance_ &&
+          std::abs(pt_base_fused.y) <= safety_stop_half_width_)
+        {
+          hazard_in_bumper_zone = true;
         }
       }
 
-      // 3D Cube marker resting flush on the map plane (z = 0)
-      // Green = LiDAR-fused, Orange = ground-plane projected
       visualization_msgs::msg::Marker box_marker;
       box_marker.header = out_array.header;
       box_marker.ns = "detections_3d";
@@ -365,7 +382,6 @@ private:
       box_marker.lifetime = marker_life;
       marker_array.markers.push_back(box_marker);
 
-      // Text label marker above the cube
       std::ostringstream text_ss;
       text_ss << label << " (" << std::fixed << std::setprecision(2) << depth << "m)";
 
@@ -392,19 +408,20 @@ private:
       marker_pub_->publish(marker_array);
     }
 
-    // Publish floor-projected obstacles as PointCloud2 for Nav2 costmap
+    // Publish /vision/floor_obstacles in base_footprint
     sensor_msgs::msg::PointCloud2 cloud_msg;
-    cloud_msg.header = out_array.header;
+    cloud_msg.header.stamp = scan_msg->header.stamp;
+    cloud_msg.header.frame_id = base_frame_;
     cloud_msg.height = 1;
     cloud_msg.is_dense = true;
     sensor_msgs::PointCloud2Modifier modifier(cloud_msg);
     modifier.setPointCloud2FieldsByString(1, "xyz");
-    modifier.resize(floor_points.size());
+    modifier.resize(floor_points_base.size());
 
     sensor_msgs::PointCloud2Iterator<float> iter_x(cloud_msg, "x");
     sensor_msgs::PointCloud2Iterator<float> iter_y(cloud_msg, "y");
     sensor_msgs::PointCloud2Iterator<float> iter_z(cloud_msg, "z");
-    for (const auto & pt : floor_points) {
+    for (const auto & pt : floor_points_base) {
       *iter_x = static_cast<float>(pt.x);
       *iter_y = static_cast<float>(pt.y);
       *iter_z = static_cast<float>(pt.z);
@@ -413,6 +430,31 @@ private:
       ++iter_z;
     }
     floor_cloud_pub_->publish(cloud_msg);
+
+    // Trigger or release /safety_stop lock on twist_mux
+    if (enable_safety_stop_) {
+      const rclcpp::Time now = get_clock()->now();
+      if (hazard_in_bumper_zone) {
+        last_hazard_time_ = now;
+        if (!safety_stop_active_) {
+          safety_stop_active_ = true;
+          RCLCPP_WARN(
+            get_logger(), "Floor hazard within %.2fm — engaging /safety_stop!",
+            safety_stop_distance_);
+        }
+        std_msgs::msg::Bool stop_msg;
+        stop_msg.data = true;
+        safety_stop_pub_->publish(stop_msg);
+      } else if (safety_stop_active_ &&
+        (now - last_hazard_time_).seconds() >= safety_stop_release_sec_)
+      {
+        safety_stop_active_ = false;
+        std_msgs::msg::Bool stop_msg;
+        stop_msg.data = false;
+        safety_stop_pub_->publish(stop_msg);
+        RCLCPP_INFO(get_logger(), "Floor clear — releasing /safety_stop.");
+      }
+    }
   }
 
   std::string target_frame_;
@@ -424,6 +466,13 @@ private:
   int min_inlier_points_{2};
   double marker_lifetime_{1.5};
   bool enable_ground_fallback_{true};
+  bool enable_safety_stop_{true};
+  double safety_stop_distance_{0.50};
+  double safety_stop_half_width_{0.22};
+  double safety_stop_release_sec_{1.0};
+
+  bool safety_stop_active_{false};
+  rclcpp::Time last_hazard_time_{0, 0, RCL_ROS_TIME};
 
   bool has_camera_info_{false};
   int img_width_{0};
@@ -437,6 +486,7 @@ private:
   rclcpp::Publisher<vision_msgs::msg::Detection3DArray>::SharedPtr det3d_pub_;
   rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr marker_pub_;
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr floor_cloud_pub_;
+  rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr safety_stop_pub_;
 
   message_filters::Subscriber<vision_msgs::msg::Detection2DArray> det_sub_;
   message_filters::Subscriber<sensor_msgs::msg::LaserScan> scan_sub_;
