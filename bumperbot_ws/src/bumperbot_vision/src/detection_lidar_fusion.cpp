@@ -9,6 +9,8 @@
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/laser_scan.hpp>
+#include <sensor_msgs/msg/point_cloud2.hpp>
+#include <sensor_msgs/point_cloud2_iterator.hpp>
 #include <geometry_msgs/msg/point_stamped.hpp>
 #include <vision_msgs/msg/detection2_d_array.hpp>
 #include <vision_msgs/msg/detection3_d_array.hpp>
@@ -48,15 +50,20 @@ public:
       declare_parameter<std::string>("output_detections_topic", "/vision/detections_3d");
     const std::string output_markers_topic =
       declare_parameter<std::string>("output_markers_topic", "/vision/object_markers");
+    const std::string output_floor_cloud_topic =
+      declare_parameter<std::string>("output_floor_cloud_topic", "/vision/floor_obstacles");
     const std::string fallback_frame =
       declare_parameter<std::string>("camera_frame", "camera_optical_frame");
 
     target_frame_ = declare_parameter<std::string>("target_frame", "map");
+    base_frame_ = declare_parameter<std::string>("base_frame", "base_footprint");
     min_depth_ = declare_parameter<double>("min_depth", 0.15);
     max_depth_ = declare_parameter<double>("max_depth", 6.0);
+    max_ground_depth_ = declare_parameter<double>("max_ground_depth", 3.5);
     inner_box_ratio_ = declare_parameter<double>("inner_box_ratio", 0.5);
     min_inlier_points_ = declare_parameter<int>("min_inlier_points", 2);
     marker_lifetime_ = declare_parameter<double>("marker_lifetime", 1.5);
+    enable_ground_fallback_ = declare_parameter<bool>("enable_ground_fallback", true);
 
     tf_buffer_ = std::make_unique<tf2_ros::Buffer>(get_clock());
     tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
@@ -83,6 +90,8 @@ public:
       output_detections_topic, 10);
     marker_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>(
       output_markers_topic, 10);
+    floor_cloud_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>(
+      output_floor_cloud_topic, 10);
 
     // BEST_EFFORT subscribers receive from both RELIABLE and BEST_EFFORT publishers
     det_sub_.subscribe(this, detections_topic, rmw_qos_profile_sensor_data);
@@ -96,16 +105,56 @@ public:
 
     RCLCPP_INFO(
       get_logger(),
-      "Fusing '%s' + '%s' -> '%s' & '%s' (target_frame='%s')",
+      "Fusing '%s' + '%s' -> '%s', '%s', '%s' (target='%s', ground_fallback=%s)",
       detections_topic.c_str(), scan_topic.c_str(),
       output_detections_topic.c_str(), output_markers_topic.c_str(),
-      target_frame_.c_str());
+      output_floor_cloud_topic.c_str(), target_frame_.c_str(),
+      enable_ground_fallback_ ? "true" : "false");
   }
 
 private:
   using SyncPolicy = message_filters::sync_policies::ApproximateTime<
     vision_msgs::msg::Detection2DArray, sensor_msgs::msg::LaserScan>;
   using Synchronizer = message_filters::Synchronizer<SyncPolicy>;
+
+  bool projectPixelToGround(
+    double u, double v,
+    const geometry_msgs::msg::TransformStamped & tf_cam_to_base,
+    geometry_msgs::msg::Point & pt_cam_out,
+    double & depth_out) const
+  {
+    const cv::Point3d ray = cam_model_.projectPixelTo3dRay(cv::Point2d(u, v));
+
+    geometry_msgs::msg::PointStamped origin_cam, origin_base;
+    origin_cam.point.x = 0.0;
+    origin_cam.point.y = 0.0;
+    origin_cam.point.z = 0.0;
+    tf2::doTransform(origin_cam, origin_base, tf_cam_to_base);
+
+    geometry_msgs::msg::PointStamped ray_cam, ray_base;
+    ray_cam.point.x = ray.x;
+    ray_cam.point.y = ray.y;
+    ray_cam.point.z = ray.z;
+    tf2::doTransform(ray_cam, ray_base, tf_cam_to_base);
+
+    const double dz = ray_base.point.z - origin_base.point.z;
+    // Ray must point downward toward z = 0 floor plane
+    if (dz >= -1e-3 || origin_base.point.z <= 0.01) {
+      return false;
+    }
+
+    const double t = -origin_base.point.z / dz;
+    if (t <= 0.0) {
+      return false;
+    }
+
+    pt_cam_out.x = t * ray.x;
+    pt_cam_out.y = t * ray.y;
+    pt_cam_out.z = t * ray.z;
+    depth_out = pt_cam_out.z;
+
+    return depth_out >= min_depth_ && depth_out <= max_ground_depth_;
+  }
 
   void syncCallback(
     const vision_msgs::msg::Detection2DArray::ConstSharedPtr & det_msg,
@@ -118,7 +167,7 @@ private:
     const std::string camera_frame = cam_model_.tfFrame();
     const std::string laser_frame = scan_msg->header.frame_id;
 
-    // 1. Look up static/latest laser -> camera transform
+    // 1. Static laser -> camera transform
     geometry_msgs::msg::TransformStamped tf_laser_to_cam;
     try {
       tf_laser_to_cam = tf_buffer_->lookupTransform(
@@ -131,7 +180,7 @@ private:
       return;
     }
 
-    // 2. Look up camera -> target_frame (e.g., map) transform at scan timestamp
+    // 2. Timestamped camera -> target_frame (e.g., map) transform
     geometry_msgs::msg::TransformStamped tf_cam_to_target;
     try {
       tf_cam_to_target = tf_buffer_->lookupTransform(
@@ -145,7 +194,23 @@ private:
       return;
     }
 
-    // 3. Project all valid LiDAR scan points into the camera image plane
+    // 3. Static camera -> base_footprint transform for ground-plane fallback
+    bool has_base_tf = false;
+    geometry_msgs::msg::TransformStamped tf_cam_to_base;
+    if (enable_ground_fallback_) {
+      try {
+        tf_cam_to_base = tf_buffer_->lookupTransform(
+          base_frame_, camera_frame, tf2::TimePointZero);
+        has_base_tf = true;
+      } catch (const tf2::TransformException & ex) {
+        RCLCPP_WARN_THROTTLE(
+          get_logger(), *get_clock(), 5000,
+          "Ground fallback disabled this frame (%s -> %s): %s",
+          camera_frame.c_str(), base_frame_.c_str(), ex.what());
+      }
+    }
+
+    // 4. Project all valid LiDAR scan points into the camera image plane
     std::vector<ProjectedPoint> projected;
     projected.reserve(scan_msg->ranges.size());
 
@@ -177,7 +242,7 @@ private:
       }
     }
 
-    // 4. Fuse each 2D bounding box with inlier LiDAR points
+    // 5. Fuse each 2D bounding box with LiDAR inliers or ground-plane fallback
     vision_msgs::msg::Detection3DArray out_array;
     out_array.header.stamp = scan_msg->header.stamp;
     out_array.header.frame_id = target_frame_;
@@ -185,6 +250,8 @@ private:
     visualization_msgs::msg::MarkerArray marker_array;
     const builtin_interfaces::msg::Duration marker_life =
       rclcpp::Duration::from_seconds(marker_lifetime_);
+
+    std::vector<geometry_msgs::msg::Point> floor_points;
 
     int marker_id = 0;
     const double fx = cam_model_.fx() > 1e-3 ? cam_model_.fx() : 500.0;
@@ -209,27 +276,38 @@ private:
         }
       }
 
-      if (static_cast<int>(inliers.size()) < min_inlier_points_) {
+      geometry_msgs::msg::Point pt_cam_fused;
+      double depth = 0.0;
+      bool used_ground_fallback = false;
+
+      if (static_cast<int>(inliers.size()) >= min_inlier_points_) {
+        std::sort(
+          inliers.begin(), inliers.end(),
+          [](const ProjectedPoint & a, const ProjectedPoint & b) {
+            return a.depth < b.depth;
+          });
+        const ProjectedPoint & med = inliers[inliers.size() / 2];
+        pt_cam_fused = med.pt_cam;
+        depth = med.depth;
+      } else if (enable_ground_fallback_ && has_base_tf) {
+        const double v_bottom = std::min(
+          cy + 0.5 * h, static_cast<double>(img_height_ - 1));
+        if (!projectPixelToGround(cx, v_bottom, tf_cam_to_base, pt_cam_fused, depth)) {
+          continue;
+        }
+        used_ground_fallback = true;
+      } else {
         continue;
       }
-
-      // Median depth rejects single-beam outliers
-      std::sort(
-        inliers.begin(), inliers.end(),
-        [](const ProjectedPoint & a, const ProjectedPoint & b) {
-          return a.depth < b.depth;
-        });
-      const ProjectedPoint & med = inliers[inliers.size() / 2];
 
       geometry_msgs::msg::PointStamped pt_cam_stamped, pt_target;
       pt_cam_stamped.header.frame_id = camera_frame;
       pt_cam_stamped.header.stamp = scan_msg->header.stamp;
-      pt_cam_stamped.point = med.pt_cam;
+      pt_cam_stamped.point = pt_cam_fused;
       tf2::doTransform(pt_cam_stamped, pt_target, tf_cam_to_target);
 
-      // Estimate physical bounding-box size from pinhole geometry
-      const double est_w = std::clamp((w * med.depth) / fx, 0.15, 2.5);
-      const double est_h = std::clamp((h * med.depth) / fy, 0.15, 2.5);
+      const double est_w = std::clamp((w * depth) / fx, 0.15, 2.5);
+      const double est_h = std::clamp((h * depth) / fy, 0.10, 2.5);
 
       vision_msgs::msg::Detection3D det3d;
       det3d.header = out_array.header;
@@ -253,7 +331,22 @@ private:
       }
       out_array.detections.push_back(det3d);
 
+      // Add a 3x3 point footprint at z = 0.08 m for Nav2 local_costmap obstacle_layer
+      if (used_ground_fallback) {
+        const double half_foot = std::min(est_w, 0.45) * 0.5;
+        for (int dx = -1; dx <= 1; ++dx) {
+          for (int dy = -1; dy <= 1; ++dy) {
+            geometry_msgs::msg::Point fp;
+            fp.x = pt_target.point.x + dx * half_foot;
+            fp.y = pt_target.point.y + dy * half_foot;
+            fp.z = 0.08;
+            floor_points.push_back(fp);
+          }
+        }
+      }
+
       // 3D Cube marker resting flush on the map plane (z = 0)
+      // Green = LiDAR-fused, Orange = ground-plane projected
       visualization_msgs::msg::Marker box_marker;
       box_marker.header = out_array.header;
       box_marker.ns = "detections_3d";
@@ -263,18 +356,18 @@ private:
       box_marker.pose = det3d.bbox.center;
       box_marker.scale.x = std::min(est_w, 0.6);
       box_marker.scale.y = std::min(est_w, 0.6);
-      box_marker.scale.z = 0.35;
+      box_marker.scale.z = used_ground_fallback ? 0.12 : 0.35;
       box_marker.pose.position.z = box_marker.scale.z * 0.5;
-      box_marker.color.r = 0.0f;
-      box_marker.color.g = 0.9f;
-      box_marker.color.b = 0.3f;
-      box_marker.color.a = 0.6f;
+      box_marker.color.r = used_ground_fallback ? 1.0f : 0.0f;
+      box_marker.color.g = used_ground_fallback ? 0.5f : 0.9f;
+      box_marker.color.b = used_ground_fallback ? 0.0f : 0.3f;
+      box_marker.color.a = 0.7f;
       box_marker.lifetime = marker_life;
       marker_array.markers.push_back(box_marker);
 
       // Text label marker above the cube
       std::ostringstream text_ss;
-      text_ss << label << " (" << std::fixed << std::setprecision(2) << med.depth << "m)";
+      text_ss << label << " (" << std::fixed << std::setprecision(2) << depth << "m)";
 
       visualization_msgs::msg::Marker text_marker;
       text_marker.header = out_array.header;
@@ -298,14 +391,39 @@ private:
     if (!marker_array.markers.empty()) {
       marker_pub_->publish(marker_array);
     }
+
+    // Publish floor-projected obstacles as PointCloud2 for Nav2 costmap
+    sensor_msgs::msg::PointCloud2 cloud_msg;
+    cloud_msg.header = out_array.header;
+    cloud_msg.height = 1;
+    cloud_msg.is_dense = true;
+    sensor_msgs::PointCloud2Modifier modifier(cloud_msg);
+    modifier.setPointCloud2FieldsByString(1, "xyz");
+    modifier.resize(floor_points.size());
+
+    sensor_msgs::PointCloud2Iterator<float> iter_x(cloud_msg, "x");
+    sensor_msgs::PointCloud2Iterator<float> iter_y(cloud_msg, "y");
+    sensor_msgs::PointCloud2Iterator<float> iter_z(cloud_msg, "z");
+    for (const auto & pt : floor_points) {
+      *iter_x = static_cast<float>(pt.x);
+      *iter_y = static_cast<float>(pt.y);
+      *iter_z = static_cast<float>(pt.z);
+      ++iter_x;
+      ++iter_y;
+      ++iter_z;
+    }
+    floor_cloud_pub_->publish(cloud_msg);
   }
 
   std::string target_frame_;
+  std::string base_frame_;
   double min_depth_{0.15};
   double max_depth_{6.0};
+  double max_ground_depth_{3.5};
   double inner_box_ratio_{0.5};
   int min_inlier_points_{2};
   double marker_lifetime_{1.5};
+  bool enable_ground_fallback_{true};
 
   bool has_camera_info_{false};
   int img_width_{0};
@@ -318,6 +436,7 @@ private:
   rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr info_sub_;
   rclcpp::Publisher<vision_msgs::msg::Detection3DArray>::SharedPtr det3d_pub_;
   rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr marker_pub_;
+  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr floor_cloud_pub_;
 
   message_filters::Subscriber<vision_msgs::msg::Detection2DArray> det_sub_;
   message_filters::Subscriber<sensor_msgs::msg::LaserScan> scan_sub_;

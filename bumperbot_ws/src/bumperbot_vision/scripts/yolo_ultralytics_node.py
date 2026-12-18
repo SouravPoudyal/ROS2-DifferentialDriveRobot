@@ -7,7 +7,7 @@ from cv_bridge import CvBridge
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Image
-from ultralytics import YOLO
+from ultralytics import YOLO, YOLOWorld
 from vision_msgs.msg import Detection2D, Detection2DArray, ObjectHypothesisWithPose
 
 
@@ -20,10 +20,25 @@ class YoloUltralyticsNode(Node):
         self.imgsz = int(self.declare_parameter('imgsz', 640).value)
         self.conf = float(self.declare_parameter('conf_threshold', 0.35).value)
         self.device = str(self.declare_parameter('device', '').value)  # '' = auto, 'cpu', '0'
+        custom_classes = list(self.declare_parameter(
+            'custom_classes',
+            [
+                'slipper', 'flip flop', 'shoe', 'sandal',
+                'cable', 'sock', 'bottle', 'box', 'chair', 'couch', 'bed', 'person',
+            ],
+        ).value)
 
         self.bridge = CvBridge()
-        self.model = YOLO(model_path)
-        self.get_logger().info(f'Loaded Ultralytics model: {model_path} (imgsz={self.imgsz})')
+        if 'world' in model_path.lower():
+            self.model = YOLOWorld(model_path)
+            if custom_classes:
+                self.model.set_classes(custom_classes)
+            self.get_logger().info(
+                f'Loaded YOLO-World model: {model_path} with {len(custom_classes)} classes (imgsz={self.imgsz})'
+            )
+        else:
+            self.model = YOLO(model_path)
+            self.get_logger().info(f'Loaded Ultralytics model: {model_path} (imgsz={self.imgsz})')
 
         self.det_pub = self.create_publisher(Detection2DArray, '/vision/detections_2d', 10)
         self.img_pub = self.create_publisher(Image, '/vision/detections_image', 10)

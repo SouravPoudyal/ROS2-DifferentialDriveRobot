@@ -15,3 +15,8 @@ __pycache__/
 bumperbot_ws/src/bumperbot_vision/models/*.pt
 bumperbot_ws/src/bumperbot_vision/models/*.onnx
 bumperbot_ws/src/bumperbot_description/photos/
+
+# Model weights
+*.pt
+*.onnx
+weights/
