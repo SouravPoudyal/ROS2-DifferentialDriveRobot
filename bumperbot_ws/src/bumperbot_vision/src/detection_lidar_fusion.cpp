@@ -98,7 +98,7 @@ public:
     marker_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>(
       output_markers_topic, 10);
     floor_cloud_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>(
-      output_floor_cloud_topic, rclcpp::SensorDataQoS());
+      output_floor_cloud_topic, rclcpp::QoS(10));
     safety_stop_pub_ = create_publisher<std_msgs::msg::Bool>(safety_stop_topic, 10);
 
     det_sub_.subscribe(this, detections_topic, rmw_qos_profile_sensor_data);

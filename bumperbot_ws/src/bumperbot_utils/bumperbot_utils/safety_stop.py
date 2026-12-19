@@ -23,8 +23,8 @@ class SafetyStop(Node):
     def __init__(self):
         super().__init__("safety_stop_node")
 
-        self.declare_parameter("danger_distance", 0.45)
-        self.declare_parameter("warning_distance", 0.8)
+        self.declare_parameter("danger_distance", 0.22)
+        self.declare_parameter("warning_distance", 0.40)
         self.declare_parameter("scan_topic", "scan")
         self.declare_parameter("safety_stop_topic", "safety_stop")
 
