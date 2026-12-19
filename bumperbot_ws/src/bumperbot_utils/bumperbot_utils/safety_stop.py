@@ -43,8 +43,11 @@ class SafetyStop(Node):
         )
 
         self.nav_linear_x = 0.0
+        self.nav_angular_z = 0.0
         self.joy_linear_x = 0.0
+        self.joy_angular_z = 0.0
         self.key_linear_x = 0.0
+        self.key_angular_z = 0.0
         self.nav_vel_time = 0.0
         self.joy_vel_time = 0.0
         self.key_vel_time = 0.0
@@ -118,14 +121,17 @@ class SafetyStop(Node):
 
     def nav_vel_callback(self, msg: Twist):
         self.nav_linear_x = msg.linear.x
+        self.nav_angular_z = msg.angular.z
         self.nav_vel_time = self.get_clock().now().nanoseconds * 1e-9
 
     def joy_vel_callback(self, msg: Twist):
         self.joy_linear_x = msg.linear.x
+        self.joy_angular_z = msg.angular.z
         self.joy_vel_time = self.get_clock().now().nanoseconds * 1e-9
 
     def key_vel_callback(self, msg: Twist):
         self.key_linear_x = msg.linear.x
+        self.key_angular_z = msg.angular.z
         self.key_vel_time = self.get_clock().now().nanoseconds * 1e-9
 
     def vision_stop_callback(self, msg: Bool):
@@ -162,10 +168,25 @@ class SafetyStop(Node):
         # Only lock twist_mux when driving forward into a danger-zone obstacle;
         # allows rotating in place toward a new goal or reversing away.
         now = self.get_clock().now().nanoseconds * 1e-9
-        nav_fwd = (now - self.nav_vel_time < 0.5) and (self.nav_linear_x > 0.01)
-        joy_fwd = (now - self.joy_vel_time < 0.5) and (self.joy_linear_x > 0.01)
-        key_fwd = (now - self.key_vel_time < 0.5) and (self.key_linear_x > 0.01)
-        requesting_forward = nav_fwd or joy_fwd or key_fwd
+        joy_moving = (now - self.joy_vel_time < 0.5) and (
+            abs(self.joy_linear_x) > 0.01 or abs(self.joy_angular_z) > 0.01
+        )
+        key_moving = (now - self.key_vel_time < 0.5) and (
+            abs(self.key_linear_x) > 0.01 or abs(self.key_angular_z) > 0.01
+        )
+        nav_active = (now - self.nav_vel_time) < 0.5
+
+        if joy_moving:
+            requesting_forward = self.joy_linear_x > 0.01
+        elif key_moving:
+            requesting_forward = self.key_linear_x > 0.01
+        elif nav_active:
+            # Allow turning away toward a new goal when angular velocity dominates
+            turning_in_place = abs(self.nav_angular_z) > 0.25 and self.nav_linear_x < 0.08
+            requesting_forward = (self.nav_linear_x > 0.01) and not turning_in_place
+        else:
+            requesting_forward = False
+
         is_safety_stop.data = (self.state == State.DANGER) and requesting_forward
         self.safety_stop_pub.publish(is_safety_stop)
 
