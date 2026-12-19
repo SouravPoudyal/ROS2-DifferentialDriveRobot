@@ -27,6 +27,7 @@ class SafetyStop(Node):
         self.declare_parameter("warning_distance", 0.40)
         self.declare_parameter("scan_topic", "scan")
         self.declare_parameter("safety_stop_topic", "safety_stop")
+        self.declare_parameter("vision_safety_stop_topic", "/vision/safety_stop")
 
         self.declare_parameter("fov_deg", 120.0)
         self.declare_parameter("forward_angle_deg", 180.0)
@@ -40,23 +41,38 @@ class SafetyStop(Node):
         self.robot_half_width = (
             self.get_parameter("robot_half_width").get_parameter_value().double_value
         )
+
         self.nav_linear_x = 0.0
         self.joy_linear_x = 0.0
+        self.key_linear_x = 0.0
         self.nav_vel_time = 0.0
         self.joy_vel_time = 0.0
+        self.key_vel_time = 0.0
+        self.vision_stop = False
+
         self.create_subscription(Twist, "/cmd_vel", self.nav_vel_callback, 10)
         self.create_subscription(Twist, "/joy_vel", self.joy_vel_callback, 10)
+        self.create_subscription(Twist, "/key_vel", self.key_vel_callback, 10)
 
         self.danger_distance = self.get_parameter("danger_distance").get_parameter_value().double_value
         self.warning_distance = self.get_parameter("warning_distance").get_parameter_value().double_value
         self.scan_topic = self.get_parameter("scan_topic").get_parameter_value().string_value
         self.safety_stop_topic = self.get_parameter("safety_stop_topic").get_parameter_value().string_value
+        self.vision_safety_stop_topic = (
+            self.get_parameter("vision_safety_stop_topic").get_parameter_value().string_value
+        )
 
         self.laser_sub = self.create_subscription(
             LaserScan,
             self.scan_topic,
             self.laser_callback,
             qos_profile_sensor_data,
+        )
+        self.vision_stop_sub = self.create_subscription(
+            Bool,
+            self.vision_safety_stop_topic,
+            self.vision_stop_callback,
+            10,
         )
         self.safety_stop_pub = self.create_publisher(Bool, self.safety_stop_topic, 10)
         self.zones_pub = self.create_publisher(MarkerArray, "zones", 10)
@@ -108,28 +124,39 @@ class SafetyStop(Node):
         self.joy_linear_x = msg.linear.x
         self.joy_vel_time = self.get_clock().now().nanoseconds * 1e-9
 
+    def key_vel_callback(self, msg: Twist):
+        self.key_linear_x = msg.linear.x
+        self.key_vel_time = self.get_clock().now().nanoseconds * 1e-9
+
+    def vision_stop_callback(self, msg: Bool):
+        self.vision_stop = msg.data
+
     def laser_callback(self, msg: LaserScan):
         self.state = State.FREE
 
         for i, range_value in enumerate(msg.ranges):
-                if not math.isfinite(range_value) or range_value < msg.range_min:
-                    continue
+            if not math.isfinite(range_value) or range_value < msg.range_min:
+                continue
 
-                angle = (msg.angle_min + i * msg.angle_increment) - self.forward_angle_rad
-                angle = math.atan2(math.sin(angle), math.cos(angle))
+            angle = (msg.angle_min + i * msg.angle_increment) - self.forward_angle_rad
+            angle = math.atan2(math.sin(angle), math.cos(angle))
 
-                # Forward (x) and lateral (y) distance in robot base frame
-                x = range_value * math.cos(angle)
-                y = range_value * math.sin(angle)
+            # Forward (x) and lateral (y) distance in robot base frame
+            x = range_value * math.cos(angle)
+            y = range_value * math.sin(angle)
 
-                if x <= 0.0 or abs(y) > self.robot_half_width:
-                    continue
+            if x <= 0.0 or abs(y) > self.robot_half_width:
+                continue
 
-                if x <= self.warning_distance:
-                    self.state = State.WARNING
-                    if x <= self.danger_distance:
-                        self.state = State.DANGER
-                        break
+            if x <= self.warning_distance:
+                self.state = State.WARNING
+                if x <= self.danger_distance:
+                    self.state = State.DANGER
+                    break
+
+        # Promote to DANGER if vision detects a floor hazard within stop distance
+        if self.vision_stop:
+            self.state = State.DANGER
 
         is_safety_stop = Bool()
         # Only lock twist_mux when driving forward into a danger-zone obstacle;
@@ -137,7 +164,8 @@ class SafetyStop(Node):
         now = self.get_clock().now().nanoseconds * 1e-9
         nav_fwd = (now - self.nav_vel_time < 0.5) and (self.nav_linear_x > 0.01)
         joy_fwd = (now - self.joy_vel_time < 0.5) and (self.joy_linear_x > 0.01)
-        requesting_forward = nav_fwd or joy_fwd
+        key_fwd = (now - self.key_vel_time < 0.5) and (self.key_linear_x > 0.01)
+        requesting_forward = nav_fwd or joy_fwd or key_fwd
         is_safety_stop.data = (self.state == State.DANGER) and requesting_forward
         self.safety_stop_pub.publish(is_safety_stop)
 
