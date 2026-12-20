@@ -77,7 +77,7 @@ install(PROGRAMS
 )
 
 install(DIRECTORY
-  config
+  config launch
   DESTINATION share/${PROJECT_NAME}
 )
 
