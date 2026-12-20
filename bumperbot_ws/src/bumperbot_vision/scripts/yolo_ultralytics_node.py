@@ -9,6 +9,7 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Image
 from ultralytics import YOLO, YOLOWorld
 from vision_msgs.msg import Detection2D, Detection2DArray, ObjectHypothesisWithPose
+from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
 
 
 class YoloUltralyticsNode(Node):
@@ -16,6 +17,11 @@ class YoloUltralyticsNode(Node):
         super().__init__('yolo_ultralytics_node')
 
         image_topic = self.declare_parameter('image_topic', '/camera/image_raw').value
+        image_qos = QoSProfile(
+        reliability=ReliabilityPolicy.RELIABLE,
+        history=HistoryPolicy.KEEP_LAST,
+        depth=1,
+        )
         model_path = self.declare_parameter('model_path', 'yolov8n.pt').value
         self.imgsz = int(self.declare_parameter('imgsz', 640).value)
         self.conf = float(self.declare_parameter('conf_threshold', 0.35).value)
@@ -44,8 +50,8 @@ class YoloUltralyticsNode(Node):
         self.img_pub = self.create_publisher(Image, '/vision/detections_image', 10)
 
         self.sub = self.create_subscription(
-            Image, image_topic, self.image_cb, qos_profile_sensor_data
-        )
+                    Image, image_topic, self.image_cb, qos_profile_sensor_data
+                )
         self.frame_count = 0
 
     def image_cb(self, msg: Image):

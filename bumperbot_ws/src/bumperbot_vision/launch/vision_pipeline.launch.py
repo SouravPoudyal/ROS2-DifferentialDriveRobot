@@ -1,7 +1,7 @@
 import os
 
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, TimerAction
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
@@ -49,6 +49,11 @@ def generate_launch_description():
         default_value="0.50",
         description="Vision floor-hazard stop distance in meters",
     )
+    republish_delay_arg = DeclareLaunchArgument(
+            "republish_delay",
+            default_value="12.0",
+            description="Seconds to wait before starting camera_republish so YOLO finishes loading",
+        )
 
     use_sim_time = ParameterValue(LaunchConfiguration("use_sim_time"), value_type=bool)
     conf_threshold = ParameterValue(LaunchConfiguration("conf_threshold"), value_type=float)
@@ -72,6 +77,11 @@ def generate_launch_description():
         condition=IfCondition(LaunchConfiguration("use_compressed")),
         output="screen",
     )
+
+    delayed_republish = TimerAction(
+            period=LaunchConfiguration("republish_delay"),
+            actions=[republish_node],
+        )
 
     # 2. YOLO-World open-vocabulary detector (CUDA GPU on laptop)
     yolo_node = Node(
@@ -137,7 +147,8 @@ def generate_launch_description():
             conf_threshold_arg,
             enable_safety_stop_arg,
             safety_stop_distance_arg,
-            republish_node,
+            republish_delay_arg,
+            delayed_republish,
             yolo_node,
             fusion_node,
         ]
