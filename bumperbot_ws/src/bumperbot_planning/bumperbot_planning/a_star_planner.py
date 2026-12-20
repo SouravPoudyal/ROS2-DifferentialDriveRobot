@@ -48,6 +48,28 @@ class AStarPlanner(Node):
         self.declare_parameter("allow_unknown", False)  # True allows traversing -1 cells
         self.declare_parameter("visited_pub_interval", 500)
 
+        self.declare_parameter("enable_dynamic_replan", True)
+        self.declare_parameter("replan_cooldown", 1.0)
+        self.declare_parameter("replan_cost_threshold", 85)
+        self.declare_parameter("goal_reached_tolerance", 0.20)
+
+        self.enable_dynamic_replan = (
+            self.get_parameter("enable_dynamic_replan").get_parameter_value().bool_value
+        )
+        self.replan_cooldown = (
+            self.get_parameter("replan_cooldown").get_parameter_value().double_value
+        )
+        self.replan_cost_threshold = (
+            self.get_parameter("replan_cost_threshold").get_parameter_value().integer_value
+        )
+        self.goal_reached_tolerance = (
+            self.get_parameter("goal_reached_tolerance").get_parameter_value().double_value
+        )
+
+        self.active_goal = None
+        self.active_path = None
+        self.last_replan_time = 0.0
+
         map_topic = self.get_parameter("map_topic").get_parameter_value().string_value
         path_topic = self.get_parameter("path_topic").get_parameter_value().string_value
         self.allow_diagonal = self.get_parameter("allow_diagonal").get_parameter_value().bool_value
@@ -86,7 +108,7 @@ class AStarPlanner(Node):
         self.get_logger().info(
             f"AStarPlanner initialized (map_topic='{map_topic}', "
             f"allow_diagonal={self.allow_diagonal}, lethal_cost={self.lethal_cost}, "
-            f"cost_weight={self.cost_weight})"
+            f"cost_weight={self.cost_weight}, dynamic_replan={self.enable_dynamic_replan})"
         )
 
     def map_callback(self, map_msg: OccupancyGrid):
@@ -103,10 +125,28 @@ class AStarPlanner(Node):
                 f"@ {map_msg.info.resolution:.3f} m/px, frame='{map_msg.header.frame_id}')"
             )
 
+        if not self.enable_dynamic_replan or self.active_goal is None:
+            return
+
+        now = self.get_clock().now().nanoseconds * 1e-9
+        if (now - self.last_replan_time) < self.replan_cooldown:
+            return
+
+        blocked, max_cost = self.is_active_path_blocked()
+        if blocked:
+            self.get_logger().info(
+                f"Active path blocked (cell cost={max_cost} >= {self.replan_cost_threshold}); replanning..."
+            )
+            self.last_replan_time = now
+            self.goal_callback(self.active_goal)
+
     def goal_callback(self, pose: PoseStamped):
         if self.map_ is None:
             self.get_logger().error("No costmap received yet!")
             return
+
+        self.active_goal = pose
+        self.last_replan_time = self.get_clock().now().nanoseconds * 1e-9
 
         # Snapshot current costmap so dimensions/data stay consistent during planning
         costmap = self.map_
@@ -137,6 +177,7 @@ class AStarPlanner(Node):
 
         path = self.plan(costmap, map_to_base_pose, pose.pose)
         if path.poses:
+            self.active_path = path
             self.get_logger().info(f"Shortest path found ({len(path.poses)} waypoints)!")
             self.path_pub.publish(path)
         else:
@@ -287,6 +328,66 @@ class AStarPlanner(Node):
 
     def pose_to_cell(self, costmap: OccupancyGrid, node: GraphNode) -> int:
         return node.y * costmap.info.width + node.x
+
+    def is_active_path_blocked(self):
+        if self.map_ is None or self.active_goal is None or self.active_path is None:
+            return False, 0
+
+        if not self.active_path.poses:
+            return False, 0
+
+        # 1. Get current robot pose in map frame
+        try:
+            tf = self.tf_buffer.lookup_transform(
+                self.map_.header.frame_id,
+                "base_footprint",
+                rclpy.time.Time(),
+            )
+        except TransformException:
+            return False, 0
+
+        rx = tf.transform.translation.x
+        ry = tf.transform.translation.y
+
+        # 2. Stop monitoring once the robot reaches the active goal
+        gx = self.active_goal.pose.position.x
+        gy = self.active_goal.pose.position.y
+        if math.hypot(gx - rx, gy - ry) <= self.goal_reached_tolerance:
+            self.active_goal = None
+            self.active_path = None
+            return False, 0
+
+        # 3. Find the closest waypoint on the active path
+        closest_idx = min(
+            range(len(self.active_path.poses)),
+            key=lambda i: math.hypot(
+                self.active_path.poses[i].pose.position.x - rx,
+                self.active_path.poses[i].pose.position.y - ry,
+            ),
+        )
+
+        # 4. Scan remaining waypoints ahead of the robot against the latest costmap
+        res = self.map_.info.resolution
+        ox = self.map_.info.origin.position.x
+        oy = self.map_.info.origin.position.y
+        w = self.map_.info.width
+        h = self.map_.info.height
+
+        for pose_stamped in self.active_path.poses[closest_idx:]:
+            px = pose_stamped.pose.position.x
+            py = pose_stamped.pose.position.y
+            # Skip cells directly under the robot center to avoid wall-halo replan loops
+            if math.hypot(px - rx, py - ry) < 0.10:
+                continue
+            mx = math.floor((px - ox) / res)
+            my = math.floor((py - oy) / res)
+            if mx < 0 or my < 0 or mx >= w or my >= h:
+                continue
+            cost = self.map_.data[my * w + mx]
+            if cost >= self.replan_cost_threshold:
+                return True, cost
+
+        return False, 0
 
 
 def main(args=None):
