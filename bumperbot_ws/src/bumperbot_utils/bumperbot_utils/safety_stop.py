@@ -28,10 +28,11 @@ class SafetyStop(Node):
         self.declare_parameter("scan_topic", "scan")
         self.declare_parameter("safety_stop_topic", "safety_stop")
         self.declare_parameter("vision_safety_stop_topic", "/vision/safety_stop")
-
+        self.declare_parameter("vision_stop_timeout", 1.5)
         self.declare_parameter("fov_deg", 120.0)
         self.declare_parameter("forward_angle_deg", 180.0)
         self.declare_parameter("robot_half_width", 0.13)
+
         self.half_fov_rad = math.radians(
             self.get_parameter("fov_deg").get_parameter_value().double_value / 2.0
         )
@@ -52,6 +53,10 @@ class SafetyStop(Node):
         self.joy_vel_time = 0.0
         self.key_vel_time = 0.0
         self.vision_stop = False
+        self.vision_stop_time = 0.0
+        self.vision_stop_timeout = (
+            self.get_parameter("vision_stop_timeout").get_parameter_value().double_value
+        )
 
         self.create_subscription(Twist, "/cmd_vel", self.nav_vel_callback, 10)
         self.create_subscription(Twist, "/joy_vel", self.joy_vel_callback, 10)
@@ -136,6 +141,7 @@ class SafetyStop(Node):
 
     def vision_stop_callback(self, msg: Bool):
         self.vision_stop = msg.data
+        self.vision_stop_time = self.get_clock().now().nanoseconds * 1e-9
 
     def laser_callback(self, msg: LaserScan):
         self.state = State.FREE
@@ -160,14 +166,23 @@ class SafetyStop(Node):
                     self.state = State.DANGER
                     break
 
-        # Promote to DANGER if vision detects a floor hazard within stop distance
+        now = self.get_clock().now().nanoseconds * 1e-9
+
+        # Promote to DANGER only if vision_stop is active AND fresh
         if self.vision_stop:
-            self.state = State.DANGER
+            vision_age = now - self.vision_stop_time
+            if 0.0 <= vision_age < self.vision_stop_timeout:
+                self.state = State.DANGER
+            else:
+                self.get_logger().warn(
+                    f"Vision safety_stop timed out ({vision_age:.2f}s > {self.vision_stop_timeout:.2f}s); "
+                    "clearing latched vision stop."
+                )
+                self.vision_stop = False
 
         is_safety_stop = Bool()
         # Only lock twist_mux when driving forward into a danger-zone obstacle;
         # allows rotating in place toward a new goal or reversing away.
-        now = self.get_clock().now().nanoseconds * 1e-9
         joy_moving = (now - self.joy_vel_time < 0.5) and (
             abs(self.joy_linear_x) > 0.01 or abs(self.joy_angular_z) > 0.01
         )
