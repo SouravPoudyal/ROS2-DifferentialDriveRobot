@@ -212,7 +212,7 @@ def generate_launch_description():
                     "input_topic": "/vision/detections_3d",
                     "map_frame": "map",
                     "base_frame": "base_footprint",
-                    "moving_speed_thresh": 0.15,
+                    "moving_speed_thresh": 0.25,
                     "prediction_horizon": 2.0,
                 }
             ],

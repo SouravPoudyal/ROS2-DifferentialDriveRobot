@@ -23,10 +23,13 @@ class DynamicObstaclePredictor(Node):
         self.input_topic = self.declare_parameter('input_topic', '/vision/detections_3d').value
         self.map_frame = self.declare_parameter('map_frame', 'map').value
         self.base_frame = self.declare_parameter('base_frame', 'base_footprint').value
-        self.window_size = int(self.declare_parameter('window_size', 6).value)
+        self.window_size = int(self.declare_parameter('window_size', 8).value)
         self.min_samples = int(self.declare_parameter('min_samples', 3).value)
-        self.moving_speed_thresh = float(self.declare_parameter('moving_speed_thresh', 0.15).value)
-        self.max_valid_speed = float(self.declare_parameter('max_valid_speed', 3.0).value)
+        self.moving_speed_thresh = float(self.declare_parameter('moving_speed_thresh', 0.25).value)
+        self.max_step_speed = float(self.declare_parameter('max_step_speed', 1.8).value)
+        self.max_valid_speed = float(self.declare_parameter('max_valid_speed', 2.5).value)
+        self.confirm_frames = int(self.declare_parameter('confirm_frames', 3).value)
+        self.marker_lifetime = float(self.declare_parameter('marker_lifetime', 0.6).value)
         self.prediction_horizon = float(self.declare_parameter('prediction_horizon', 2.0).value)
         self.prediction_step = float(self.declare_parameter('prediction_step', 0.4).value)
         self.track_timeout = float(self.declare_parameter('track_timeout', 2.0).value)
@@ -36,6 +39,9 @@ class DynamicObstaclePredictor(Node):
 
         # track_id -> deque of (t_sec, x_map, y_map, label)
         self.history = defaultdict(lambda: deque(maxlen=self.window_size))
+        self.moving_streak = defaultdict(int)
+        self.is_moving = defaultdict(bool)
+        self.reject_streak = defaultdict(int)
 
         reliable_qos = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, depth=10)
         self.sub = self.create_subscription(
@@ -48,7 +54,8 @@ class DynamicObstaclePredictor(Node):
 
         self.get_logger().info(
             f'DynamicObstaclePredictor active: {self.input_topic} '
-            f'(v_thresh={self.moving_speed_thresh:.2f} m/s, horizon={self.prediction_horizon:.1f} s)'
+            f'(v_thresh={self.moving_speed_thresh:.2f} m/s, confirm={self.confirm_frames}, '
+            f'max_step={self.max_step_speed:.1f} m/s, horizon={self.prediction_horizon:.1f} s)'
         )
 
     def _transform_xy(self, x: float, y: float, z: float, src_frame: str, dst_frame: str):
@@ -64,18 +71,34 @@ class DynamicObstaclePredictor(Node):
         return out.point.x, out.point.y, out.point.z
 
     def _estimate_velocity(self, samples):
-        # Least-squares / endpoint velocity over the sliding window
-        t0, x0, y0, _ = samples[0]
-        t1, x1, y1, _ = samples[-1]
-        dt = t1 - t0
-        if dt < 0.08:
+        # Median of pairwise velocities across the window to suppress single-frame outliers
+        vxs, vys = [], []
+        n = len(samples)
+        for i in range(n - 1):
+            t0, x0, y0, _ = samples[i]
+            for j in range(i + 1, n):
+                t1, x1, y1, _ = samples[j]
+                dt = t1 - t0
+                if dt < 0.15:
+                    continue
+                vxs.append((x1 - x0) / dt)
+                vys.append((y1 - y0) / dt)
+
+        if not vxs:
             return 0.0, 0.0
-        vx = (x1 - x0) / dt
-        vy = (y1 - y0) / dt
-        speed = math.hypot(vx, vy)
-        if speed > self.max_valid_speed:
-            return 0.0, 0.0  # Reject LiDAR depth jumps
+
+        vxs.sort()
+        vys.sort()
+        mid = len(vxs) // 2
+        vx, vy = vxs[mid], vys[mid]
+        if math.hypot(vx, vy) > self.max_valid_speed:
+            return 0.0, 0.0
         return vx, vy
+
+    def _marker_id(self, tid: str) -> int:
+        if tid.isdigit():
+            return int(tid)
+        return abs(hash(tid)) % 100000
 
     def det_cb(self, msg: Detection3DArray):
         now_sec = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
@@ -83,11 +106,8 @@ class DynamicObstaclePredictor(Node):
             now_sec = self.get_clock().now().nanoseconds * 1e-9
 
         src_frame = msg.header.frame_id or self.map_frame
+        lifetime_msg = Duration(seconds=self.marker_lifetime).to_msg()
         markers = MarkerArray()
-        clear = Marker()
-        clear.action = Marker.DELETEALL
-        markers.markers.append(clear)
-
         predicted_pts_base = []
 
         for idx, det in enumerate(msg.detections):
@@ -102,17 +122,47 @@ class DynamicObstaclePredictor(Node):
             except TransformException:
                 continue
 
-            self.history[tid].append((now_sec, mx, my, label))
             samples = self.history[tid]
+            if samples:
+                t_prev, x_prev, y_prev, _ = samples[-1]
+                dt_step = now_sec - t_prev
+                if dt_step <= 1e-3:
+                    continue
+                step_speed = math.hypot(mx - x_prev, my - y_prev) / dt_step
+                if step_speed > self.max_step_speed:
+                    self.reject_streak[tid] += 1
+                    # Re-anchor if the jump persists (real relocation rather than 1-frame LiDAR spike)
+                    if self.reject_streak[tid] < 3:
+                        continue
+                    samples.clear()
+                    self.moving_streak[tid] = 0
+                    self.is_moving[tid] = False
+                    self.reject_streak[tid] = 0
+                else:
+                    self.reject_streak[tid] = 0
+
+            samples.append((now_sec, mx, my, label))
             if len(samples) < self.min_samples:
                 continue
 
             vx, vy = self._estimate_velocity(samples)
             speed = math.hypot(vx, vy)
-            is_moving = speed >= self.moving_speed_thresh
+
+            # Consecutive-frame hysteresis
+            if speed >= self.moving_speed_thresh:
+                self.moving_streak[tid] = min(self.confirm_frames + 1, self.moving_streak[tid] + 1)
+            else:
+                self.moving_streak[tid] = max(0, self.moving_streak[tid] - 1)
+
+            was_moving = self.is_moving[tid]
+            if self.moving_streak[tid] >= self.confirm_frames:
+                self.is_moving[tid] = True
+            elif self.moving_streak[tid] == 0:
+                self.is_moving[tid] = False
+            moving = self.is_moving[tid]
 
             # 1. Text status marker in map frame
-            mid = abs(hash(tid)) % 100000
+            mid = self._marker_id(tid)
             txt = Marker()
             txt.header.frame_id = self.map_frame
             txt.header.stamp = msg.header.stamp
@@ -120,11 +170,12 @@ class DynamicObstaclePredictor(Node):
             txt.id = mid
             txt.type = Marker.TEXT_VIEW_FACING
             txt.action = Marker.ADD
+            txt.lifetime = lifetime_msg
             txt.pose.position.x = mx
             txt.pose.position.y = my
             txt.pose.position.z = 0.65
             txt.scale.z = 0.14
-            if is_moving:
+            if moving:
                 txt.color.r, txt.color.g, txt.color.b, txt.color.a = 1.0, 0.2, 0.2, 1.0
                 txt.text = f'[#{tid}] {label} MOVING ({speed:.2f} m/s)'
             else:
@@ -132,7 +183,15 @@ class DynamicObstaclePredictor(Node):
                 txt.text = f'[#{tid}] {label} STATIC'
             markers.markers.append(txt)
 
-            if not is_moving:
+            if not moving:
+                if was_moving:
+                    # Clear the velocity arrow immediately on MOVING -> STATIC transition
+                    del_arrow = Marker()
+                    del_arrow.header = txt.header
+                    del_arrow.ns = 'dyn_velocity'
+                    del_arrow.id = mid
+                    del_arrow.action = Marker.DELETE
+                    markers.markers.append(del_arrow)
                 continue
 
             # 2. Velocity arrow + predicted trajectory line in map frame
@@ -142,6 +201,7 @@ class DynamicObstaclePredictor(Node):
             arrow.id = mid
             arrow.type = Marker.ARROW
             arrow.action = Marker.ADD
+            arrow.lifetime = lifetime_msg
             arrow.scale.x = 0.04
             arrow.scale.y = 0.08
             arrow.scale.z = 0.10
@@ -165,12 +225,17 @@ class DynamicObstaclePredictor(Node):
 
         # Prune expired tracks
         expired = [
-            tid for tid, dq in self.history.items() if now_sec - dq[-1][0] > self.track_timeout
+            tid for tid, dq in self.history.items()
+            if not dq or (now_sec - dq[-1][0] > self.track_timeout)
         ]
         for tid in expired:
             del self.history[tid]
+            self.moving_streak.pop(tid, None)
+            self.is_moving.pop(tid, None)
+            self.reject_streak.pop(tid, None)
 
-        self.marker_pub.publish(markers)
+        if markers.markers:
+            self.marker_pub.publish(markers)
 
         cloud_header = Header()
         cloud_header.stamp = msg.header.stamp
