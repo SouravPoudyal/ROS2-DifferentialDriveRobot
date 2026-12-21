@@ -74,6 +74,12 @@ def generate_launch_description():
         default_value="10.0",
         description="Max YOLO inference FPS (0.0 = uncapped)",
     )
+    enable_prediction_arg = DeclareLaunchArgument(
+        "enable_prediction",
+        default_value="true",
+        description="Enable dynamic vs. static obstacle velocity prediction",
+    )
+    enable_prediction = LaunchConfiguration("enable_prediction")
     max_fps = ParameterValue(LaunchConfiguration("max_fps"), value_type=float)
     use_sim_time = ParameterValue(LaunchConfiguration("use_sim_time"), value_type=bool)
     conf_threshold = ParameterValue(LaunchConfiguration("conf_threshold"), value_type=float)
@@ -173,23 +179,45 @@ def generate_launch_description():
 
     # 4. 2D detection + LiDAR + ground-plane ray fusion
     fusion_node = Node(
-        package="bumperbot_vision",
-        executable="detection_lidar_fusion",
-        name="detection_lidar_fusion",
-        parameters=[
-            {
-                "use_sim_time": use_sim_time,
-                "target_frame": "map",
-                "base_frame": "base_footprint",
-                "safety_stop_topic": "/vision/safety_stop",
-                "enable_ground_fallback": True,
-                "enable_safety_stop": enable_safety_stop,
-                "safety_stop_distance": safety_stop_distance,
-                "marker_lifetime": 1.5,
-            }
-        ],
-        output="screen",
-    )
+            package="bumperbot_vision",
+            executable="detection_lidar_fusion",
+            name="detection_lidar_fusion",
+            parameters=[
+                {
+                    "use_sim_time": use_sim_time,
+                    "target_frame": "map",
+                    "base_frame": "base_footprint",
+                    "safety_stop_topic": "/vision/safety_stop",
+                    "enable_ground_fallback": True,
+                    "enable_safety_stop": enable_safety_stop,
+                    "safety_stop_distance": safety_stop_distance,
+                    "marker_lifetime": 1.5,
+                    "max_depth": 10.0,
+                    "max_ground_depth": 6.0,
+                    "inner_box_ratio": 0.75,
+                    "min_inlier_points": 1,
+                }
+            ],
+            output="screen",
+        )
+
+    predictor_node = Node(
+            package="bumperbot_vision",
+            executable="dynamic_obstacle_predictor.py",
+            name="dynamic_obstacle_predictor",
+            condition=IfCondition(enable_prediction),
+            parameters=[
+                {
+                    "use_sim_time": use_sim_time,
+                    "input_topic": "/vision/detections_3d",
+                    "map_frame": "map",
+                    "base_frame": "base_footprint",
+                    "moving_speed_thresh": 0.15,
+                    "prediction_horizon": 2.0,
+                }
+            ],
+            output="screen",
+        )
 
     return LaunchDescription(
         [
@@ -205,9 +233,11 @@ def generate_launch_description():
             enable_tracking_arg,
             min_track_hits_arg,
             max_fps_arg,
+            enable_prediction_arg,
             delayed_republish,
             yolo_node,
             bytetrack_node,
             fusion_node,
+            predictor_node,
         ]
     )

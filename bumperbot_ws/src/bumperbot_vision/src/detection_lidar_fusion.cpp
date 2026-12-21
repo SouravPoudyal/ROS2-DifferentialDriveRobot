@@ -322,6 +322,7 @@ private:
 
       vision_msgs::msg::Detection3D det3d;
       det3d.header = out_array.header;
+      det3d.id = det2d.id;
       det3d.bbox.center.position = pt_target.point;
       det3d.bbox.center.orientation.w = 1.0;
       det3d.bbox.size.x = est_w;
@@ -383,6 +384,9 @@ private:
       marker_array.markers.push_back(box_marker);
 
       std::ostringstream text_ss;
+      if (!det2d.id.empty()) {
+        text_ss << "[#" << det2d.id << "] ";
+      }
       text_ss << label << " (" << std::fixed << std::setprecision(2) << depth << "m)";
 
       visualization_msgs::msg::Marker text_marker;
