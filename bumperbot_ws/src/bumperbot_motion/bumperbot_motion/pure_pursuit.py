@@ -32,7 +32,7 @@ class PurePursuit(Node):
         self.declare_parameter("max_angular_velocity", 1.0)
         self.declare_parameter("goal_tolerance", 0.12)
         self.declare_parameter("regulated_curvature_threshold", 1.0)
-        self.declare_parameter("rotate_to_heading_angle", 0.55)  # ~31 deg
+        self.declare_parameter("rotate_to_heading_angle", 0.70)  # ~40 deg
 
         path_topic = self.get_parameter("path_topic").value
         self.look_ahead_distance = self.get_parameter("look_ahead_distance").value
@@ -153,7 +153,7 @@ class PurePursuit(Node):
         if self.is_rotating:
             cmd_vel.linear.x = 0.0
             cmd_vel.angular.z = math.copysign(
-                min(self.max_angular_velocity, max(0.35, abs(heading_error))),
+                min(self.max_angular_velocity, max(0.90, abs(heading_error))),
                 heading_error,
             )
         else:
