@@ -1,10 +1,12 @@
+import atexit
 import os
+import subprocess
 from launch import LaunchDescription
 from ament_index_python.packages import get_package_share_directory
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.actions import Node
-from launch.actions import DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription, RegisterEventHandler
-from launch.event_handlers import OnProcessExit
+from launch.actions import DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription, OpaqueFunction, RegisterEventHandler
+from launch.event_handlers import OnProcessExit, OnShutdown
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.conditions import IfCondition
 from launch.substitutions import Command, LaunchConfiguration, PythonExpression
@@ -66,7 +68,7 @@ def generate_launch_description():
         output="screen")
     
     release_lidar_port = ExecuteProcess(
-        cmd=["bash", "-c", "pkill -TERM -f hold_rplidar_off.py || true; sleep 0.3"],
+        cmd=["bash", "-c", "pkill -TERM -f '[h]old_rplidar_off.py' || true; sleep 0.3"],
         output="screen",
         condition=IfCondition(start_lidar),
     )
@@ -94,6 +96,28 @@ def generate_launch_description():
             on_exit=[laser_driver, lidar_manager],
         )
     )
+
+    def _rehold_lidar():
+        import time
+        if not os.path.exists("/dev/rplidar"):
+            return
+        time.sleep(0.3)
+        already_running = subprocess.run(
+            ["pgrep", "-f", "[h]old_rplidar_off.py"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        ).returncode == 0
+        if not already_running:
+            with open("/tmp/rplidar_rehold.log", "w") as log:
+                subprocess.Popen(
+                    ["/usr/bin/python3", "/usr/local/bin/hold_rplidar_off.py", "/dev/rplidar", "115200"],
+                    start_new_session=True,
+                    stdin=subprocess.DEVNULL,
+                    stdout=log,
+                    stderr=log,
+                )
+
+    atexit.register(_rehold_lidar)
 
     controller = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(os.path.join(ctrl_dir, "launch", "controller.launch.py")),
