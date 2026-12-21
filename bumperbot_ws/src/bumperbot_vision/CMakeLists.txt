@@ -73,6 +73,7 @@ install(TARGETS
 
 install(PROGRAMS
   scripts/yolo_ultralytics_node.py
+  scripts/bytetrack_node.py
   DESTINATION lib/${PROJECT_NAME}
 )
 
