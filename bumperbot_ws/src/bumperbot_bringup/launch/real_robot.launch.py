@@ -3,7 +3,8 @@ from launch import LaunchDescription
 from ament_index_python.packages import get_package_share_directory
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.actions import Node
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.actions import DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription, RegisterEventHandler
+from launch.event_handlers import OnProcessExit
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.conditions import IfCondition
 from launch.substitutions import Command, LaunchConfiguration, PythonExpression
@@ -64,13 +65,34 @@ def generate_launch_description():
                     "accel_scale": [0.857, 0.857, 0.857]}],
         output="screen")
     
+    release_lidar_port = ExecuteProcess(
+        cmd=["bash", "-c", "pkill -TERM -f hold_rplidar_off.py || true; sleep 0.3"],
+        output="screen",
+        condition=IfCondition(start_lidar),
+    )
+
     laser_driver = Node(
         package="rplidar_ros",
         executable="rplidar_node",
         name="rplidar_node",
         parameters=[os.path.join(fw_dir, "config", "rplidar_a1.yaml")],
+        remappings=[("scan", "/scan_raw")],
         output="screen",
-        condition=IfCondition(start_lidar)
+    )
+
+    lidar_manager = Node(
+        package="bumperbot_utils",
+        executable="lidar_manager.py",
+        name="lidar_manager",
+        parameters=[{"initial_map_duration": 15.0, "idle_timeout": 10.0}],
+        output="screen",
+    )
+
+    start_lidar_after_release = RegisterEventHandler(
+        OnProcessExit(
+            target_action=release_lidar_port,
+            on_exit=[laser_driver, lidar_manager],
+        )
     )
 
     controller = IncludeLaunchDescription(
@@ -93,6 +115,7 @@ def generate_launch_description():
         robot_state_publisher,
         controller_manager,
         mpu6050,
-        laser_driver,
+        release_lidar_port,
+        start_lidar_after_release,
         controller,
     ])

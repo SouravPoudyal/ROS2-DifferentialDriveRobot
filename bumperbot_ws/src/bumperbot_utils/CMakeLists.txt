@@ -14,6 +14,7 @@ find_package(visualization_msgs REQUIRED)
 install(PROGRAMS
   ${PROJECT_NAME}/trajectory_plotter.py
   ${PROJECT_NAME}/safety_stop.py
+  ${PROJECT_NAME}/lidar_manager.py
   DESTINATION lib/${PROJECT_NAME}
 )
 
