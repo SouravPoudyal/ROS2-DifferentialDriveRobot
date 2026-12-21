@@ -1,7 +1,7 @@
 /costmap/costmap:
   ros__parameters:
-    update_frequency: 1.0
-    publish_frequency: 1.0
+    update_frequency: 3.0
+    publish_frequency: 3.0
     global_frame: map
     robot_base_frame: base_footprint
     use_sim_time: true
@@ -9,7 +9,7 @@
     resolution: 0.05
     track_unknown_space: true
     always_send_full_costmap: true
-    plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
+    plugins: ["static_layer", "obstacle_layer", "vision_obstacle_layer", "inflation_layer"]
     static_layer:
       plugin: "nav2_costmap_2d::StaticLayer"
       map_topic: /map
@@ -17,7 +17,7 @@
     obstacle_layer:
       plugin: "nav2_costmap_2d::ObstacleLayer"
       enabled: True
-      observation_sources: scan floor_obstacles
+      observation_sources: scan
       scan:
         topic: /scan
         max_obstacle_height: 2.0
@@ -28,6 +28,12 @@
         raytrace_min_range: 0.18
         obstacle_max_range: 2.5
         obstacle_min_range: 0.18
+    vision_obstacle_layer:
+      plugin: "nav2_costmap_2d::ObstacleLayer"
+      enabled: True
+      combination_method: 1
+      footprint_clearing_enabled: True
+      observation_sources: floor_obstacles
       floor_obstacles:
         topic: /vision/floor_obstacles
         data_type: "PointCloud2"
@@ -37,8 +43,8 @@
         max_obstacle_height: 0.5
         obstacle_max_range: 3.0
         obstacle_min_range: 0.15
-        observation_persistence: 15.0
+        observation_persistence: 5.0
     inflation_layer:
       plugin: "nav2_costmap_2d::InflationLayer"
       cost_scaling_factor: 6.0
-      inflation_radius: 0.35
+      inflation_radius: 0.25

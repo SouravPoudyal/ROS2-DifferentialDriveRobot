@@ -32,7 +32,7 @@ class PurePursuit(Node):
         self.declare_parameter("max_angular_velocity", 1.0)
         self.declare_parameter("goal_tolerance", 0.12)
         self.declare_parameter("regulated_curvature_threshold", 1.0)
-        self.declare_parameter("rotate_to_heading_angle", 1.2)  # ~69 deg
+        self.declare_parameter("rotate_to_heading_angle", 0.55)  # ~31 deg
 
         path_topic = self.get_parameter("path_topic").value
         self.look_ahead_distance = self.get_parameter("look_ahead_distance").value
@@ -66,6 +66,7 @@ class PurePursuit(Node):
         # Control loop (10 Hz)
         self.timer = self.create_timer(0.1, self.control_loop)
         self.global_plan = None
+        self.is_rotating = False
 
         self.get_logger().info(
             f"PurePursuit initialized (path_topic='{path_topic}', "
@@ -143,11 +144,16 @@ class PurePursuit(Node):
 
         cmd_vel = Twist()
 
-        # Rotate in place if the carrot is sharply to the side or behind the robot
+        # Rotate in place with hysteresis (enter > ~31 deg, exit < ~14 deg)
         if abs(heading_error) > self.rotate_to_heading_angle:
+            self.is_rotating = True
+        elif abs(heading_error) < 0.25:
+            self.is_rotating = False
+
+        if self.is_rotating:
             cmd_vel.linear.x = 0.0
             cmd_vel.angular.z = math.copysign(
-                min(self.max_angular_velocity, max(0.3, abs(heading_error))),
+                min(self.max_angular_velocity, max(0.35, abs(heading_error))),
                 heading_error,
             )
         else:

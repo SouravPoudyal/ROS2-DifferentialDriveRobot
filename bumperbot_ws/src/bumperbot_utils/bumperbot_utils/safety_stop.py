@@ -197,7 +197,7 @@ class SafetyStop(Node):
             requesting_forward = self.key_linear_x > 0.01
         elif nav_active:
             # Allow turning away toward a new goal when angular velocity dominates
-            turning_in_place = abs(self.nav_angular_z) > 0.25 and self.nav_linear_x < 0.08
+            turning_in_place = abs(self.nav_angular_z) > 0.20 and self.nav_linear_x < 0.12
             requesting_forward = (self.nav_linear_x > 0.01) and not turning_in_place
         else:
             requesting_forward = False
