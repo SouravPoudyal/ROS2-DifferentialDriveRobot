@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
+from collections import defaultdict, deque
 from types import SimpleNamespace
 
+import cv2
 import numpy as np
 import rclpy
+from cv_bridge import CvBridge
 from rclpy.node import Node
+from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
+from sensor_msgs.msg import Image
 from ultralytics.trackers.byte_tracker import BYTETracker
 from vision_msgs.msg import Detection2D, Detection2DArray, ObjectHypothesisWithPose
 
@@ -27,6 +32,9 @@ class ByteTrackNode(Node):
 
         input_topic = self.declare_parameter('input_topic', '/vision/detections_raw').value
         output_topic = self.declare_parameter('output_topic', '/vision/detections_2d').value
+        image_topic = self.declare_parameter('image_topic', '/camera/image_local').value
+        self.publish_image = bool(self.declare_parameter('publish_image', True).value)
+        self.trail_len = int(self.declare_parameter('trail_len', 20).value)
         self.min_track_hits = int(self.declare_parameter('min_track_hits', 3).value)
         self.track_max_age = int(self.declare_parameter('track_max_age', 15).value)
         frame_rate = int(self.declare_parameter('frame_rate', 15).value)
@@ -51,10 +59,27 @@ class ByteTrackNode(Node):
         self.track_hits = {}
         self.track_last_seen = {}
 
+        self.bridge = CvBridge()
+        self.latest_frame = None
+        self.trails = defaultdict(lambda: deque(maxlen=self.trail_len))
+
         self.pub = self.create_publisher(Detection2DArray, output_topic, 10)
         self.sub = self.create_subscription(Detection2DArray, input_topic, self.det_cb, 10)
+
+        if self.publish_image:
+            latest_only_qos = QoSProfile(
+                reliability=ReliabilityPolicy.BEST_EFFORT,
+                history=HistoryPolicy.KEEP_LAST,
+                depth=1,
+            )
+            self.img_sub = self.create_subscription(
+                Image, image_topic, self.image_cb, latest_only_qos
+            )
+            self.img_pub = self.create_publisher(Image, '/vision/tracks_image', 10)
+
         self.get_logger().info(
-            f'ByteTrack node active: {input_topic} -> {output_topic} (min_hits={self.min_track_hits})'
+            f'ByteTrack node active: {input_topic} -> {output_topic} '
+            f'(min_hits={self.min_track_hits}, overlay={self.publish_image}, img={image_topic})'
         )
 
     def _get_cls_id(self, label: str) -> int:
@@ -63,6 +88,71 @@ class ByteTrackNode(Node):
             self.class_to_id[label] = idx
             self.id_to_class[idx] = label
         return self.class_to_id[label]
+
+    def _id_color(self, tid: int):
+        # Deterministic distinct BGR color per track ID
+        return (
+            int((tid * 67 + 55) % 200 + 55),
+            int((tid * 131 + 80) % 200 + 55),
+            int((tid * 197 + 110) % 200 + 55),
+        )
+
+    def _draw_label(self, img, x1: int, y1: int, text: str, color, scale: float = 0.55, thickness: int = 2):
+        (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, thickness)
+        ty = y1 + th + 6 if y1 < th + 10 else y1 - 6
+        bg_top = max(0, ty - th - 4)
+        bg_bot = min(img.shape[0], ty + 4)
+        bg_right = min(img.shape[1], x1 + tw + 6)
+        cv2.rectangle(img, (x1, bg_top), (bg_right, bg_bot), (0, 0, 0), -1)
+        cv2.putText(img, text, (x1 + 3, ty), cv2.FONT_HERSHEY_SIMPLEX, scale, color, thickness)
+
+    def image_cb(self, msg: Image):
+        self.latest_frame = self.bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
+
+    def _publish_overlay(self, out: Detection2DArray):
+        if not self.publish_image or self.latest_frame is None:
+            return
+
+        vis = self.latest_frame.copy()
+        h_img, w_img = vis.shape[:2]
+
+        for det in out.detections:
+            tid = int(det.id) if det.id.isdigit() else 0
+            color = self._id_color(tid)
+
+            cx = int(det.bbox.center.position.x)
+            cy = int(det.bbox.center.position.y)
+            bw = int(det.bbox.size_x)
+            bh = int(det.bbox.size_y)
+            x1 = max(0, cx - bw // 2)
+            y1 = max(0, cy - bh // 2)
+            x2 = min(w_img - 1, cx + bw // 2)
+            y2 = min(h_img - 1, cy + bh // 2)
+
+            cv2.rectangle(vis, (x1, y1), (x2, y2), color, 2)
+
+            cls_id = det.results[0].hypothesis.class_id if det.results else 'obj'
+            score = det.results[0].hypothesis.score if det.results else 0.0
+            self._draw_label(vis, x1, y1, f'ID:{det.id} {cls_id} {score:.2f}', color)
+
+            self.trails[tid].append((cx, cy))
+            pts = list(self.trails[tid])
+            for i in range(1, len(pts)):
+                cv2.line(vis, pts[i - 1], pts[i], color, 2)
+
+        self._draw_label(
+            vis,
+            10,
+            25,
+            f'ByteTrack | active tracks: {len(out.detections)}',
+            (0, 255, 255),
+            scale=0.6,
+            thickness=2,
+        )
+
+        out_msg = self.bridge.cv2_to_imgmsg(vis, encoding='bgr8')
+        out_msg.header = out.header
+        self.img_pub.publish(out_msg)
 
     def det_cb(self, msg: Detection2DArray):
         self.frame_count += 1
@@ -116,8 +206,10 @@ class ByteTrackNode(Node):
         for tid in stale:
             self.track_last_seen.pop(tid, None)
             self.track_hits.pop(tid, None)
+            self.trails.pop(tid, None)
 
         self.pub.publish(out)
+        self._publish_overlay(out)
 
 
 def main(args=None):

@@ -161,9 +161,11 @@ def generate_launch_description():
         parameters=[
             {
                 "use_sim_time": use_sim_time,
+                "image_topic": LaunchConfiguration("image_topic"),
                 "input_topic": "/vision/detections_raw",
                 "output_topic": "/vision/detections_2d",
                 "min_track_hits": min_track_hits,
+                "publish_image": True,
             }
         ],
         output="screen",

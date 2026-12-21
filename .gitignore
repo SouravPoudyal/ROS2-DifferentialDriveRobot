@@ -20,3 +20,4 @@ bumperbot_ws/src/bumperbot_description/photos/
 *.pt
 *.onnx
 weights/
+bumperbot_ws/weights/
