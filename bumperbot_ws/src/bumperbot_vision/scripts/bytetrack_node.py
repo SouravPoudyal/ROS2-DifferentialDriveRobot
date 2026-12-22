@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import time
 from collections import defaultdict, deque
 from types import SimpleNamespace
 
@@ -34,10 +35,11 @@ class ByteTrackNode(Node):
         output_topic = self.declare_parameter('output_topic', '/vision/detections_2d').value
         image_topic = self.declare_parameter('image_topic', '/camera/image_local').value
         self.publish_image = bool(self.declare_parameter('publish_image', True).value)
-        self.trail_len = int(self.declare_parameter('trail_len', 20).value)
+        self.trail_len = int(self.declare_parameter('trail_len', 30).value)
         self.min_track_hits = int(self.declare_parameter('min_track_hits', 3).value)
         self.track_max_age = int(self.declare_parameter('track_max_age', 15).value)
         frame_rate = int(self.declare_parameter('frame_rate', 15).value)
+        self.expected_dt_ms = float(self.declare_parameter('expected_dt_ms', 100.0).value)
 
         tracker_args = SimpleNamespace(
             track_high_thresh=float(self.declare_parameter('track_high_thresh', 0.25).value),
@@ -58,6 +60,11 @@ class ByteTrackNode(Node):
         self.frame_count = 0
         self.track_hits = {}
         self.track_last_seen = {}
+
+        # Live tracker & frame-drop diagnostics
+        self.last_frame_t = None
+        self.drop_count = 0
+        self.seen_ids = set()
 
         self.bridge = CvBridge()
         self.latest_frame = None
@@ -109,7 +116,7 @@ class ByteTrackNode(Node):
     def image_cb(self, msg: Image):
         self.latest_frame = self.bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
 
-    def _publish_overlay(self, out: Detection2DArray):
+    def _publish_overlay(self, out: Detection2DArray, dt_ms: float, is_drop: bool):
         if not self.publish_image or self.latest_frame is None:
             return
 
@@ -138,7 +145,9 @@ class ByteTrackNode(Node):
             self.trails[tid].append((cx, cy))
             pts = list(self.trails[tid])
             for i in range(1, len(pts)):
-                cv2.line(vis, pts[i - 1], pts[i], color, 2)
+                cv2.line(vis, pts[i - 1], pts[i], color, 2, lineType=cv2.LINE_AA)
+            for px, py in pts:
+                cv2.circle(vis, (px, py), 2, color, -1)
 
         self._draw_label(
             vis,
@@ -150,12 +159,32 @@ class ByteTrackNode(Node):
             thickness=2,
         )
 
+        hud_color = (0, 0, 255) if is_drop else (0, 255, 0)
+        self._draw_label(
+            vis,
+            10,
+            52,
+            f'dt:{dt_ms:4.0f}ms | drops:{self.drop_count} | total_IDs:{len(self.seen_ids)}',
+            hud_color,
+            scale=0.52,
+            thickness=2,
+        )
+
         out_msg = self.bridge.cv2_to_imgmsg(vis, encoding='bgr8')
         out_msg.header = out.header
         self.img_pub.publish(out_msg)
 
     def det_cb(self, msg: Detection2DArray):
         self.frame_count += 1
+        now_sec = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        if now_sec == 0.0:
+            now_sec = time.monotonic()
+        dt_ms = (now_sec - self.last_frame_t) * 1000.0 if self.last_frame_t is not None else 0.0
+        self.last_frame_t = now_sec
+        is_drop = dt_ms > (self.expected_dt_ms * 1.8)
+        if is_drop:
+            self.drop_count += 1
+
         out = Detection2DArray()
         out.header = msg.header
 
@@ -188,6 +217,8 @@ class ByteTrackNode(Node):
             if self.track_hits[tid] < self.min_track_hits:
                 continue
 
+            self.seen_ids.add(tid)
+
             det = Detection2D()
             det.header = msg.header
             det.id = str(tid)
@@ -209,7 +240,7 @@ class ByteTrackNode(Node):
             self.trails.pop(tid, None)
 
         self.pub.publish(out)
-        self._publish_overlay(out)
+        self._publish_overlay(out, dt_ms, is_drop)
 
 
 def main(args=None):

@@ -39,6 +39,8 @@ class DynamicObstaclePredictor(Node):
 
         # track_id -> deque of (t_sec, x_map, y_map, label)
         self.history = defaultdict(lambda: deque(maxlen=self.window_size))
+        self.trail_history = defaultdict(lambda: deque(maxlen=50))  # ~5s at 10 Hz
+        self.trail_min_dist = 0.03  # meters; avoids stacking vertices when stationary
         self.moving_streak = defaultdict(int)
         self.is_moving = defaultdict(bool)
         self.reject_streak = defaultdict(int)
@@ -57,6 +59,28 @@ class DynamicObstaclePredictor(Node):
             f'(v_thresh={self.moving_speed_thresh:.2f} m/s, confirm={self.confirm_frames}, '
             f'max_step={self.max_step_speed:.1f} m/s, horizon={self.prediction_horizon:.1f} s)'
         )
+
+    def make_trail_marker(self, tid: str, mid: int, is_moving: bool, stamp) -> Marker:
+        m = Marker()
+        m.header.frame_id = self.map_frame
+        m.header.stamp = stamp
+        m.ns = 'dyn_trail'
+        m.id = mid
+        m.type = Marker.LINE_STRIP
+        m.action = Marker.ADD
+        m.pose.orientation.w = 1.0
+        m.scale.x = 0.035  # 3.5 cm line width
+        m.lifetime = Duration(seconds=2.0).to_msg()
+
+        # Orange for MOVING tracks, cyan for STATIC (useful for turn-lag checks)
+        if is_moving:
+            m.color.r, m.color.g, m.color.b, m.color.a = 1.0, 0.45, 0.0, 0.95
+        else:
+            m.color.r, m.color.g, m.color.b, m.color.a = 0.0, 0.85, 0.95, 0.65
+
+        for x, y in self.trail_history[tid]:
+            m.points.append(Point(x=float(x), y=float(y), z=0.08))
+        return m
 
     def _transform_xy(self, x: float, y: float, z: float, src_frame: str, dst_frame: str):
         if src_frame == dst_frame:
@@ -135,6 +159,7 @@ class DynamicObstaclePredictor(Node):
                     if self.reject_streak[tid] < 3:
                         continue
                     samples.clear()
+                    self.trail_history[tid].clear()
                     self.moving_streak[tid] = 0
                     self.is_moving[tid] = False
                     self.reject_streak[tid] = 0
@@ -142,6 +167,12 @@ class DynamicObstaclePredictor(Node):
                     self.reject_streak[tid] = 0
 
             samples.append((now_sec, mx, my, label))
+
+            # Append to 3D trail history (post step-jump filter)
+            trail = self.trail_history[tid]
+            if not trail or ((mx - trail[-1][0]) ** 2 + (my - trail[-1][1]) ** 2) >= self.trail_min_dist ** 2:
+                trail.append((mx, my))
+
             if len(samples) < self.min_samples:
                 continue
 
@@ -182,6 +213,12 @@ class DynamicObstaclePredictor(Node):
                 txt.color.r, txt.color.g, txt.color.b, txt.color.a = 0.3, 0.9, 0.3, 0.85
                 txt.text = f'[#{tid}] {label} STATIC'
             markers.markers.append(txt)
+
+            # 1b. 3D trajectory trail (LINE_STRIP) in map frame
+            if len(self.trail_history[tid]) >= 2:
+                markers.markers.append(
+                    self.make_trail_marker(tid, mid, moving, msg.header.stamp)
+                )
 
             if not moving:
                 if was_moving:
@@ -230,6 +267,7 @@ class DynamicObstaclePredictor(Node):
         ]
         for tid in expired:
             del self.history[tid]
+            self.trail_history.pop(tid, None)
             self.moving_streak.pop(tid, None)
             self.is_moving.pop(tid, None)
             self.reject_streak.pop(tid, None)
