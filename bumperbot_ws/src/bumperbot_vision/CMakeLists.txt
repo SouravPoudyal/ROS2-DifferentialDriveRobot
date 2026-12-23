@@ -75,6 +75,7 @@ install(PROGRAMS
   scripts/yolo_ultralytics_node.py
   scripts/bytetrack_node.py
   scripts/dynamic_obstacle_predictor.py
+  scripts/target_follower.py
   DESTINATION lib/${PROJECT_NAME}
 )
 
