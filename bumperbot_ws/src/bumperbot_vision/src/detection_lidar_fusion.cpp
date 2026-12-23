@@ -295,7 +295,8 @@ private:
           [](const ProjectedPoint & a, const ProjectedPoint & b) {
             return a.depth < b.depth;
           });
-        const ProjectedPoint & med = inliers[inliers.size() / 2];
+        const size_t fg_idx = static_cast<size_t>(inliers.size() * 0.15);
+        const ProjectedPoint & med = inliers[fg_idx];
         pt_cam_fused = med.pt_cam;
         depth = med.depth;
       } else if (enable_ground_fallback_ && has_base_tf) {
