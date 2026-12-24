@@ -1,0 +1,7 @@
+<library path="a_star_planner">
+  <class name="bumperbot_planning/AStarPlanner"
+         type="bumperbot_planning::AStarPlanner"
+         base_class_type="nav2_core::GlobalPlanner">
+    <description>Cost-aware 8-connected A* global planner plugin.</description>
+  </class>
+</library>
