@@ -7,9 +7,11 @@
 #include "geometry_msgs/msg/pose_stamped.hpp"
 #include "nav2_core/global_planner.hpp"
 #include "nav2_costmap_2d/costmap_2d_ros.hpp"
+#include "nav2_msgs/action/smooth_path.hpp"
 #include "nav2_util/lifecycle_node.hpp"
 #include "nav_msgs/msg/path.hpp"
 #include "rclcpp/rclcpp.hpp"
+#include "rclcpp_action/rclcpp_action.hpp"
 #include "tf2_ros/buffer.h"
 
 namespace bumperbot_planning
@@ -60,6 +62,9 @@ private:
 
   nav2_util::LifecycleNode::SharedPtr node_;
   nav2_costmap_2d::Costmap2D * costmap_{nullptr};
+  rclcpp::Node::SharedPtr smooth_node_;
+  rclcpp_action::Client<nav2_msgs::action::SmoothPath>::SharedPtr smooth_client_;
+  std::string smoother_id_{"simple_smoother"};
   std::shared_ptr<tf2_ros::Buffer> tf_;
   std::string global_frame_;
   std::string name_;
@@ -68,6 +73,7 @@ private:
   bool allow_unknown_{false};
   int lethal_cost_{253};     // nav2_costmap_2d::INSCRIBED_INFLATED_OBSTACLE
   double cost_weight_{0.08}; // Scaled for 0..252 costmap range
+  bool check_for_collisions_{true};
 };
 
 }  // namespace bumperbot_planning

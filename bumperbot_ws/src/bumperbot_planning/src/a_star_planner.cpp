@@ -1,6 +1,7 @@
 #include "bumperbot_planning/a_star_planner.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <queue>
@@ -35,11 +36,21 @@ void AStarPlanner::configure(
     rclcpp::ParameterValue(static_cast<int>(nav2_costmap_2d::INSCRIBED_INFLATED_OBSTACLE)));
   nav2_util::declare_parameter_if_not_declared(
     node_, name_ + ".cost_weight", rclcpp::ParameterValue(0.08));
+  nav2_util::declare_parameter_if_not_declared(
+    node_, name_ + ".smoother_id", rclcpp::ParameterValue("simple_smoother"));
+  nav2_util::declare_parameter_if_not_declared(
+    node_, name_ + ".check_for_collisions", rclcpp::ParameterValue(true));
 
   node_->get_parameter(name_ + ".allow_diagonal", allow_diagonal_);
   node_->get_parameter(name_ + ".allow_unknown", allow_unknown_);
   node_->get_parameter(name_ + ".lethal_cost", lethal_cost_);
   node_->get_parameter(name_ + ".cost_weight", cost_weight_);
+  node_->get_parameter(name_ + ".smoother_id", smoother_id_);
+  node_->get_parameter(name_ + ".check_for_collisions", check_for_collisions_);
+
+  smooth_node_ = std::make_shared<rclcpp::Node>(name_ + "_smoother_client");
+  smooth_client_ =
+    rclcpp_action::create_client<nav2_msgs::action::SmoothPath>(smooth_node_, "smooth_path");
 
   RCLCPP_INFO(
     node_->get_logger(),
@@ -51,10 +62,17 @@ void AStarPlanner::configure(
 void AStarPlanner::cleanup()
 {
   RCLCPP_INFO(node_->get_logger(), "Cleaning up AStarPlanner '%s'", name_.c_str());
+  smooth_client_.reset();
+  smooth_node_.reset();
 }
 
 void AStarPlanner::activate()
 {
+  if (!smooth_client_->wait_for_action_server(std::chrono::seconds(2))) {
+    RCLCPP_WARN(
+      node_->get_logger(),
+      "Action server 'smooth_path' not available yet; returning unsmoothed paths until ready.");
+  }
   RCLCPP_INFO(node_->get_logger(), "Activating AStarPlanner '%s'", name_.c_str());
 }
 
@@ -222,6 +240,44 @@ nav_msgs::msg::Path AStarPlanner::createPlan(
   if (!path.poses.empty()) {
     path.poses.back().pose.orientation = goal.pose.orientation;
   }
+
+  if (smooth_client_ && smooth_client_->action_server_is_ready()) {
+    nav2_msgs::action::SmoothPath::Goal smooth_goal;
+    smooth_goal.path = path;
+    smooth_goal.smoother_id = smoother_id_;
+    smooth_goal.check_for_collisions = check_for_collisions_;
+    smooth_goal.max_smoothing_duration = rclcpp::Duration::from_seconds(2.0);
+
+    auto goal_future = smooth_client_->async_send_goal(smooth_goal);
+    if (rclcpp::spin_until_future_complete(
+          smooth_node_, goal_future, std::chrono::seconds(2)) ==
+        rclcpp::FutureReturnCode::SUCCESS)
+    {
+      auto goal_handle = goal_future.get();
+      if (goal_handle) {
+        auto result_future = smooth_client_->async_get_result(goal_handle);
+        if (rclcpp::spin_until_future_complete(
+              smooth_node_, result_future, std::chrono::seconds(2)) ==
+            rclcpp::FutureReturnCode::SUCCESS)
+        {
+          auto wrapped_result = result_future.get();
+          if (wrapped_result.code == rclcpp_action::ResultCode::SUCCEEDED &&
+              !wrapped_result.result->path.poses.empty())
+          {
+            path = wrapped_result.result->path;
+            RCLCPP_INFO(node_->get_logger(), "Path smoothed successfully.");
+          } else {
+            RCLCPP_WARN(node_->get_logger(), "Path smoothing failed or returned empty.");
+          }
+        } else {
+          RCLCPP_WARN(node_->get_logger(), "Timed out waiting for smooth_path result.");
+        }
+      }
+    } else {
+      RCLCPP_WARN(node_->get_logger(), "Timed out waiting for smooth_path goal response.");
+    }
+  }
+
   return path;
 }
 
