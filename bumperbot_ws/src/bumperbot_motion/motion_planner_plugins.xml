@@ -1,0 +1,7 @@
+<library path="pure_pursuit">
+  <class name="bumperbot_motion::PurePursuit"
+         type="bumperbot_motion::PurePursuit"
+         base_class_type="nav2_core::Controller">
+    <description>Custom Pure Pursuit Nav2 controller plugin for Bumperbot</description>
+  </class>
+</library>
