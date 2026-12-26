@@ -23,6 +23,7 @@ NOISY_DEFAULTS = {
 def generate_launch_description():
     bringup_dir = get_package_share_directory("bumperbot_bringup")
     ctrl_dir = get_package_share_directory("bumperbot_controller")
+    nav_dir = get_package_share_directory("bumperbot_navigation")
 
     use_sim = LaunchConfiguration("use_sim")
     use_joystick = LaunchConfiguration("use_joystick")
@@ -35,6 +36,7 @@ def generate_launch_description():
     # Navigation stack configurations
     nav_mode = LaunchConfiguration("nav_mode")
     map_name = LaunchConfiguration("map_name")
+    use_nav2 = LaunchConfiguration("use_nav2")
     use_costmap = LaunchConfiguration("use_costmap")
     planner = LaunchConfiguration("planner")
     motion_planner = LaunchConfiguration("motion_planner")
@@ -88,21 +90,25 @@ def generate_launch_description():
         "map_name", default_value="small_house",
         description="Map name for AMCL (used when nav_mode:=amcl)",
     )
+    use_nav2_arg = DeclareLaunchArgument(
+        "use_nav2", default_value="false",
+        description="Start Nav2 stack (navigation.launch.py); disables standalone costmap/planners",
+    )
     use_costmap_arg = DeclareLaunchArgument(
         "use_costmap", default_value="false",
-        description="Start nav2_costmap_2d and auto-activate it via lifecycle manager",
+        description="Start standalone nav2_costmap_2d (ignored if use_nav2:=true)",
     )
     planner_arg = DeclareLaunchArgument(
         "planner", default_value="none",
-        description="Global path planner: none, a_star, or dijkstra",
+        description="Standalone global path planner: none, a_star, or dijkstra (ignored if use_nav2:=true)",
     )
     motion_planner_arg = DeclareLaunchArgument(
         "motion_planner", default_value="none",
-        description="Local path-following controller: none, pure_pursuit, or pd",
+        description="Standalone local controller: none, pure_pursuit, or pd (ignored if use_nav2:=true)",
     )
     cost_weight_arg = DeclareLaunchArgument(
         "cost_weight", default_value="0.2",
-        description="Inflation cost weight for costmap-aware A*/Dijkstra planners",
+        description="Inflation cost weight for standalone costmap-aware A*/Dijkstra planners",
     )
 
     use_safety_stop_arg = DeclareLaunchArgument(
@@ -191,10 +197,11 @@ def generate_launch_description():
         }.items(),
         condition=IfCondition(use_trajectory),
     )
+
     # --- Speed & Separation Monitoring ---
     safety_stop = Node(
         package="bumperbot_utils",
-        executable="safety_stop.py",  # match your installed executable name
+        executable="safety_stop.py",
         name="safety_stop_node",
         parameters=[{
             "use_sim_time": use_sim_bool,
@@ -233,9 +240,20 @@ def generate_launch_description():
         condition=IfCondition(PythonExpression(["'", nav_mode, "'.lower() == 'slam'"])),
     )
 
-    # --- Costmap + Lifecycle Manager ---
-    nav_dir = get_package_share_directory("bumperbot_navigation")
+    # --- Nav2 Stack (navigation.launch.py) ---
+    nav2_stack = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(os.path.join(nav_dir, "launch", "navigation.launch.py")),
+        launch_arguments={
+            "use_sim_time": use_sim,
+        }.items(),
+        condition=IfCondition(use_nav2),
+    )
+
+    # --- Legacy Standalone Costmap + Lifecycle Manager (disabled when use_nav2:=true) ---
     costmap_config = os.path.join(nav_dir, "config", "costmap.yaml")
+    standalone_costmap_cond = IfCondition(
+        PythonExpression(["'", use_costmap, "'.lower() == 'true' and '", use_nav2, "'.lower() == 'false'"])
+    )
 
     costmap = Node(
         package="nav2_costmap_2d",
@@ -245,29 +263,29 @@ def generate_launch_description():
             {"use_sim_time": use_sim_bool},
         ],
         output="screen",
-        condition=IfCondition(use_costmap),
+        condition=standalone_costmap_cond,
     )
 
     costmap_lifecycle_manager = TimerAction(
-    period=5.0,
-    actions=[
-        Node(
-            package="nav2_lifecycle_manager",
-            executable="lifecycle_manager",
-            name="lifecycle_manager_costmap",
-            output="screen",
-            parameters=[{
-                "use_sim_time": use_sim_bool,
-                "autostart": True,
-                "bond_timeout": 0.0,
-                "node_names": ["/costmap/costmap"],
-            }],
-        )
-    ],
-    condition=IfCondition(use_costmap),
-    )   
+        period=5.0,
+        actions=[
+            Node(
+                package="nav2_lifecycle_manager",
+                executable="lifecycle_manager",
+                name="lifecycle_manager_costmap",
+                output="screen",
+                parameters=[{
+                    "use_sim_time": use_sim_bool,
+                    "autostart": True,
+                    "bond_timeout": 0.0,
+                    "node_names": ["/costmap/costmap"],
+                }],
+            )
+        ],
+        condition=standalone_costmap_cond,
+    )
 
-    # --- Global Planners (A* OR Dijkstra) ---
+    # --- Legacy Standalone Global Planners (disabled when use_nav2:=true) ---
     planner_map_topic = PythonExpression([
         "'/costmap/costmap' if '", use_costmap, "'.lower() == 'true' else '/map'"
     ])
@@ -282,7 +300,9 @@ def generate_launch_description():
             "cost_weight": ParameterValue(cost_weight, value_type=float),
         }],
         output="screen",
-        condition=IfCondition(PythonExpression(["'", planner, "'.lower() == 'a_star'"])),
+        condition=IfCondition(
+            PythonExpression(["'", planner, "'.lower() == 'a_star' and '", use_nav2, "'.lower() == 'false'"])
+        ),
     )
 
     dijkstra_planner = Node(
@@ -295,10 +315,12 @@ def generate_launch_description():
             "cost_weight": ParameterValue(cost_weight, value_type=float),
         }],
         output="screen",
-        condition=IfCondition(PythonExpression(["'", planner, "'.lower() == 'dijkstra'"])),
+        condition=IfCondition(
+            PythonExpression(["'", planner, "'.lower() == 'dijkstra' and '", use_nav2, "'.lower() == 'false'"])
+        ),
     )
 
-    # --- Motion Planners (Pure Pursuit OR PD) ---
+    # --- Legacy Standalone Motion Planners (disabled when use_nav2:=true) ---
     active_path_topic = PythonExpression([
         "'/dijkstra/path' if '", planner, "'.lower() == 'dijkstra' else '/a_star/path'"
     ])
@@ -312,7 +334,9 @@ def generate_launch_description():
             "path_topic": active_path_topic,
         }],
         output="screen",
-        condition=IfCondition(PythonExpression(["'", motion_planner, "'.lower() == 'pure_pursuit'"])),
+        condition=IfCondition(
+            PythonExpression(["'", motion_planner, "'.lower() == 'pure_pursuit' and '", use_nav2, "'.lower() == 'false'"])
+        ),
     )
 
     pd_motion_planner = Node(
@@ -326,7 +350,9 @@ def generate_launch_description():
             ("/a_star/path", active_path_topic),
         ],
         output="screen",
-        condition=IfCondition(PythonExpression(["'", motion_planner, "'.lower() == 'pd'"])),
+        condition=IfCondition(
+            PythonExpression(["'", motion_planner, "'.lower() == 'pd' and '", use_nav2, "'.lower() == 'false'"])
+        ),
     )
 
     return LaunchDescription([
@@ -341,6 +367,7 @@ def generate_launch_description():
         *noisy_declares,
         nav_mode_arg,
         map_name_arg,
+        use_nav2_arg,
         use_costmap_arg,
         planner_arg,
         motion_planner_arg,
@@ -356,6 +383,7 @@ def generate_launch_description():
         trajectory,
         amcl,
         slam,
+        nav2_stack,
         costmap,
         costmap_lifecycle_manager,
         a_star_planner,
