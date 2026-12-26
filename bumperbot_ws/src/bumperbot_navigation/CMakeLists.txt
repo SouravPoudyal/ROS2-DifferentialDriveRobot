@@ -9,7 +9,7 @@ endif()
 find_package(ament_cmake REQUIRED)
 
 install(DIRECTORY
-  config
+  config launch behaviour_tree
   DESTINATION share/${PROJECT_NAME}
 )
 

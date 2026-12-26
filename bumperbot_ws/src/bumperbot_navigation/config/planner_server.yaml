@@ -4,11 +4,27 @@ planner_server:
     use_sim_time: true
     planner_plugins: ["GridBased"]
     GridBased:
-      plugin: "bumperbot_planning/AStarPlanner"
-      allow_diagonal: true
+      # plugin: "bumperbot_planning/AStarPlanner"
+      # allow_diagonal: true
+      # allow_unknown: false
+      # lethal_cost: 253
+      # cost_weight: 0.08
+
+      plugin: "nav2_smac_planner/SmacPlanner2D"
+      tolerance: 0.125
+      downsample_costmap: false
+      downsampling_factor: 1
       allow_unknown: false
-      lethal_cost: 253
-      cost_weight: 0.08
+      max_iterations: 1000000
+      max_on_approach_iterations: 1000
+      max_planning_time: 2.0
+      cost_travel_multiplier: 2.0
+      use_final_approach_orientation: false
+      smoother:
+        max_iterations: 1000
+        w_smooth: 0.3
+        w_data: 0.2
+        tolerance: 1.0e-10
 
 global_costmap:
   global_costmap:
@@ -19,7 +35,7 @@ global_costmap:
       robot_base_frame: base_footprint
       use_sim_time: true
       transform_tolerance: 0.5
-      robot_radius: 0.14
+      robot_radius: 0.20
       resolution: 0.05
       track_unknown_space: true
       always_send_full_costmap: true
@@ -42,9 +58,9 @@ global_costmap:
           marking: True
           data_type: "LaserScan"
           raytrace_max_range: 3.0
-          raytrace_min_range: 0.18
+          raytrace_min_range: 0.10
           obstacle_max_range: 2.5
-          obstacle_min_range: 0.18
+          obstacle_min_range: 0.10
         floor_obstacles:
           topic: /vision/floor_obstacles
           data_type: "PointCloud2"
@@ -58,5 +74,5 @@ global_costmap:
 
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 6.0
-        inflation_radius: 0.25
+        cost_scaling_factor: 3.0
+        inflation_radius: 0.45
