@@ -3,6 +3,7 @@
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
+from action_msgs.msg import GoalStatus, GoalStatusArray
 from geometry_msgs.msg import PoseStamped, Twist
 from sensor_msgs.msg import Joy, LaserScan
 from std_srvs.srv import Empty
@@ -25,7 +26,15 @@ class LidarManager(Node):
                 "/cmd_vel",
                 "/joy_vel",
                 "/key_vel",
+                "/bumperbot_controller/cmd_vel",
                 "/bumperbot_controller/cmd_vel_unstamped",
+            ],
+        )
+        self.declare_parameter(
+            "nav2_status_topics",
+            [
+                "/navigate_to_pose/_action/status",
+                "/navigate_through_poses/_action/status",
             ],
         )
 
@@ -39,11 +48,13 @@ class LidarManager(Node):
         goal_topic = self.get_parameter("goal_topic").value
         joy_topic = self.get_parameter("joy_topic").value
         vel_topics = self.get_parameter("vel_topics").value
+        nav2_status_topics = self.get_parameter("nav2_status_topics").value
 
         now = self.get_clock().now()
         self.motor_running = True
         self.allow_scans = True
         self.pending_request = False
+        self.nav2_active = False
         self.startup_time = now
         self.last_activity_time = now
         self.scan_ready_ns = now.nanoseconds + int(self.spinup_delay * 1e9)
@@ -67,6 +78,12 @@ class LidarManager(Node):
             self.create_subscription(Twist, topic, self.vel_cb, 10)
             for topic in vel_topics
         ]
+        self.nav2_subs = [
+            self.create_subscription(
+                GoalStatusArray, topic, self.nav2_status_cb, 10
+            )
+            for topic in nav2_status_topics
+        ]
 
         self.create_timer(1.0, self.check_idle)
         self.get_logger().info(
@@ -89,6 +106,15 @@ class LidarManager(Node):
     def goal_cb(self, _msg: PoseStamped):
         self._wake_up("goal pose received")
 
+    def nav2_status_cb(self, msg: GoalStatusArray):
+        active_states = (
+            GoalStatus.STATUS_ACCEPTED,
+            GoalStatus.STATUS_EXECUTING,
+        )
+        self.nav2_active = any(s.status in active_states for s in msg.status_list)
+        if self.nav2_active:
+            self._wake_up("Nav2 goal active")
+
     def joy_cb(self, msg: Joy):
         active_axis = any(abs(a) > self.joy_deadzone for a in msg.axes)
         active_button = any(b != 0 for b in msg.buttons)
@@ -104,6 +130,10 @@ class LidarManager(Node):
 
     def check_idle(self):
         if not self.motor_running or self.pending_request:
+            return
+
+        if self.nav2_active:
+            self.last_activity_time = self.get_clock().now()
             return
 
         now = self.get_clock().now()

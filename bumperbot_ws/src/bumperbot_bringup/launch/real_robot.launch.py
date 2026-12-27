@@ -86,7 +86,7 @@ def generate_launch_description():
         package="bumperbot_utils",
         executable="lidar_manager.py",
         name="lidar_manager",
-        parameters=[{"initial_map_duration": 15.0, "idle_timeout": 10.0}],
+        parameters=[{"initial_map_duration": 15.0, "idle_timeout": 300.0}],
         output="screen",
     )
 
