@@ -3,23 +3,29 @@ import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from nav2_common.launch import RewrittenYaml
 
 
 def generate_launch_description():
     use_sim_time = LaunchConfiguration("use_sim_time")
+    bt_xml = LaunchConfiguration("bt_xml")
     nav_pkg_dir = get_package_share_directory("bumperbot_navigation")
-    bt_xml_path = os.path.join(
-        nav_pkg_dir, "behaviour_tree", "simple_navigation_w_replanning_and_recovery.xml"
-    )
 
     use_sim_time_arg = DeclareLaunchArgument(
         "use_sim_time",
         default_value="true",
         description="Use simulation (Gazebo) clock if true, system clock if false",
     )
+
+    bt_xml_arg = DeclareLaunchArgument(
+        "bt_xml",
+        default_value="simple_navigation_w_replanning_and_recovery_and_targetFollower.xml",
+        description="Behavior Tree XML filename inside bumperbot_navigation/behaviour_tree/",
+    )
+
+    bt_xml_path = PathJoinSubstitution([nav_pkg_dir, "behaviour_tree", bt_xml])
 
     def configured_yaml(filename, extra_rewrites=None):
         rewrites = {"use_sim_time": use_sim_time}
@@ -78,10 +84,7 @@ def generate_launch_description():
         output="screen",
         parameters=[
             configured_yaml("bt_navigator.yaml"),
-            {
-                "default_nav_to_pose_bt_xml": bt_xml_path,
-                "default_nav_through_poses_bt_xml": bt_xml_path,
-            },
+            {"default_nav_to_pose_bt_xml": bt_xml_path},
         ],
     )
 
@@ -96,13 +99,22 @@ def generate_launch_description():
             {"autostart": True},
         ],
     )
+    target_follower_action_server = Node(
+            package="bumperbot_vision",
+            executable="target_follower_action_server",
+            name="target_follower_action_server",
+            output="screen",
+            parameters=[{"use_sim_time": use_sim_time}],
+        )
 
     return LaunchDescription([
         use_sim_time_arg,
+        bt_xml_arg,
         nav2_controller_server,
         nav2_smoother_server,
         nav2_planner_server,
         nav2_behavior_server,
         nav2_bt_navigator,
+        target_follower_action_server,
         nav2_lifecycle_manager,
     ])
