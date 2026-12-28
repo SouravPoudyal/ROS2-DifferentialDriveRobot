@@ -25,10 +25,10 @@ def generate_launch_description():
         description="Run local image_transport decompression from Pi JPEG stream",
     )
     image_topic_arg = DeclareLaunchArgument(
-        "image_topic",
-        default_value="/camera/image_local",
-        description="Input raw image topic for YOLO (use /camera/image_raw in Gazebo)",
-    )
+            "image_topic",
+            default_value="",
+            description="Optional override for input image topic (auto-selects /camera/image_local if use_compressed:=true else /camera/image_raw)",
+        )
     model_path_arg = DeclareLaunchArgument(
         "model_path",
         default_value=default_model_path,
@@ -100,6 +100,17 @@ def generate_launch_description():
             "'.lower() == 'true' else '/vision/detections_2d'",
         ]
     )
+    resolved_image_topic = PythonExpression(
+            [
+                "'",
+                LaunchConfiguration("image_topic"),
+                "' if '",
+                LaunchConfiguration("image_topic"),
+                "' != '' else ('/camera/image_local' if '",
+                LaunchConfiguration("use_compressed"),
+                "'.lower() == 'true' else '/camera/image_raw')",
+            ]
+        )
 
     # 1. Decompress Pi camera JPEG stream locally (skipped when use_compressed:=false)
     republish_node = Node(
@@ -128,7 +139,7 @@ def generate_launch_description():
         parameters=[
             {
                 "use_sim_time": use_sim_time,
-                "image_topic": LaunchConfiguration("image_topic"),
+                "image_topic": resolved_image_topic,
                 "output_topic": yolo_output_topic,
                 "model_path": LaunchConfiguration("model_path"),
                 "conf_threshold": conf_threshold,
@@ -167,7 +178,7 @@ def generate_launch_description():
         parameters=[
             {
                 "use_sim_time": use_sim_time,
-                "image_topic": LaunchConfiguration("image_topic"),
+                "image_topic": resolved_image_topic,
                 "input_topic": "/vision/detections_raw",
                 "output_topic": "/vision/detections_2d",
                 "min_track_hits": min_track_hits,
