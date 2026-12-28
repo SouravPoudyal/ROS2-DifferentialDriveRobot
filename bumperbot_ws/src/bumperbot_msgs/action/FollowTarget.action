@@ -1,0 +1,17 @@
+# Goal
+string target_class
+string target_id
+float32 standoff_dist
+float32 timeout
+float32 hold_duration
+---
+# Result
+bool success
+string message
+string final_target_id
+---
+# Feedback
+string active_target_id
+float32 current_distance
+float32 pixel_error
+bool target_visible
