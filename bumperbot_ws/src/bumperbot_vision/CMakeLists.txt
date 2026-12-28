@@ -18,6 +18,29 @@ find_package(message_filters REQUIRED)
 find_package(OpenCV REQUIRED)
 find_package(vision_msgs REQUIRED)
 find_package(visualization_msgs REQUIRED)
+find_package(rclcpp_action REQUIRED)
+find_package(tf2 REQUIRED)
+find_package(bumperbot_msgs REQUIRED)
+find_package(sensor_msgs REQUIRED)
+
+add_executable(target_follower_action_server
+  src/target_follower_action_server.cpp
+)
+target_include_directories(target_follower_action_server PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>
+)
+ament_target_dependencies(target_follower_action_server
+  rclcpp
+  rclcpp_action
+  geometry_msgs
+  vision_msgs
+  tf2
+  tf2_ros
+  tf2_geometry_msgs
+  bumperbot_msgs
+  sensor_msgs
+)
 
 add_executable(lidar_camera_projection src/lidar_camera_projection.cpp)
 ament_target_dependencies(lidar_camera_projection
@@ -68,6 +91,11 @@ install(TARGETS
 
 install(TARGETS
   lidar_camera_projection
+  DESTINATION lib/${PROJECT_NAME}
+)
+
+install(TARGETS
+  target_follower_action_server
   DESTINATION lib/${PROJECT_NAME}
 )
 
