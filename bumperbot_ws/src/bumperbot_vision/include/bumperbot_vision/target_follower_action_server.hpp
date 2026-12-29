@@ -57,19 +57,21 @@ private:
 
   // Control and tracking parameters
   double cx_{322.8};
-  double pixel_deadband_{15.0};
+  double pixel_deadband_{25.0};
   double dist_deadband_{0.12};
-  double kp_ang_{0.0012};
+  double kp_ang_{0.0025};
   double kd_ang_{0.00015};
-  double max_ang_{0.35};
+  double min_ang_{0.45};
+  double max_ang_{0.80};
   double kp_lin_{0.45};
+  double min_lin_{0.08};
   double max_lin_{0.20};
   bool allow_reverse_{false};
   double ema_alpha_{0.35};
   double lost_timeout_{2.5};
-  double relock_radius_{1.5};
+  double relock_radius_{0.65};
   double relock_window_{10.0};
-  double relock_delay_{0.4};
+  double relock_delay_{0.8};
   std::string base_frame_{"base_footprint"};
   std::string map_frame_{"map"};
 
@@ -77,7 +79,7 @@ private:
   std::string scan_topic_{"/scan"};
   double obstacle_stop_dist_{0.55};
   double obstacle_slow_dist_{0.90};
-  double front_corridor_half_width_{0.30};
+  double front_corridor_half_width_{0.20};
 
   // ROS 2 interfaces
   std::shared_ptr<tf2_ros::Buffer> tf_buffer_;

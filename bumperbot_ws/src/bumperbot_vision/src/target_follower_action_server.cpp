@@ -27,26 +27,28 @@ TargetFollowerActionServer::TargetFollowerActionServer(const rclcpp::NodeOptions
 : Node("target_follower_action_server", options)
 {
   cx_ = declare_parameter<double>("cx", 322.8);
-  pixel_deadband_ = declare_parameter<double>("pixel_deadband", 15.0);
+  pixel_deadband_ = declare_parameter<double>("pixel_deadband", 25.0);
   dist_deadband_ = declare_parameter<double>("dist_deadband", 0.12);
-  kp_ang_ = declare_parameter<double>("kp_ang", 0.0012);
+  kp_ang_ = declare_parameter<double>("kp_ang", 0.0025);
   kd_ang_ = declare_parameter<double>("kd_ang", 0.00015);
-  max_ang_ = declare_parameter<double>("max_ang", 0.35);
+  min_ang_ = declare_parameter<double>("min_ang", 0.45);
+  max_ang_ = declare_parameter<double>("max_ang", 0.80);
   kp_lin_ = declare_parameter<double>("kp_lin", 0.45);
+  min_lin_ = declare_parameter<double>("min_lin", 0.08);
   max_lin_ = declare_parameter<double>("max_lin", 0.20);
   allow_reverse_ = declare_parameter<bool>("allow_reverse", false);
   ema_alpha_ = declare_parameter<double>("ema_alpha", 0.35);
   lost_timeout_ = declare_parameter<double>("lost_timeout", 2.5);
-  relock_radius_ = declare_parameter<double>("relock_radius", 1.5);
+  relock_radius_ = declare_parameter<double>("relock_radius", 0.65);
   relock_window_ = declare_parameter<double>("relock_window", 10.0);
-  relock_delay_ = declare_parameter<double>("relock_delay", 0.4);
+  relock_delay_ = declare_parameter<double>("relock_delay", 0.8);
   base_frame_ = declare_parameter<std::string>("base_frame", "base_footprint");
   map_frame_ = declare_parameter<std::string>("map_frame", "map");
 
   scan_topic_ = declare_parameter<std::string>("scan_topic", "/scan");
   obstacle_stop_dist_ = declare_parameter<double>("obstacle_stop_dist", 0.55);
   obstacle_slow_dist_ = declare_parameter<double>("obstacle_slow_dist", 0.90);
-  front_corridor_half_width_ = declare_parameter<double>("front_corridor_half_width", 0.30);
+  front_corridor_half_width_ = declare_parameter<double>("front_corridor_half_width", 0.20);
 
   tf_buffer_ = std::make_shared<tf2_ros::Buffer>(this->get_clock());
   tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
@@ -333,7 +335,7 @@ void TargetFollowerActionServer::cbScan(const sensor_msgs::msg::LaserScan::Share
   const double r10 = 2.0 * (q.x * q.y + q.z * q.w);
   const double r11 = 1.0 - 2.0 * (q.x * q.x + q.z * q.z);
 
-  const double r_min = std::max(static_cast<double>(msg->range_min), 0.12);
+  const double r_min = std::max(static_cast<double>(msg->range_min), 0.20);
   const double r_max = static_cast<double>(msg->range_max);
   double min_dist = 999.0;
 
@@ -422,7 +424,11 @@ void TargetFollowerActionServer::execute(
 
         if (std::abs(e_u) >= pixel_deadband_) {
           const double w = kp_ang_ * e_u - kd_ang_ * du_filt_;
-          cmd.angular.z = std::clamp(w, -max_ang_, max_ang_);
+          double w_cmd = std::clamp(w, -max_ang_, max_ang_);
+          if (std::abs(w_cmd) > 1e-3 && std::abs(w_cmd) < min_ang_) {
+            w_cmd = std::copysign(min_ang_, w_cmd);
+          }
+          cmd.angular.z = w_cmd;
         }
 
         if (has_3d) {
@@ -487,6 +493,9 @@ void TargetFollowerActionServer::execute(
         }
       } else if (has_fresh_scan && min_front_dist_ > obstacle_stop_dist_) {
         obstacle_blocked_ = false;
+      }
+      if (cmd.linear.x > 1e-3 && cmd.linear.x < min_lin_) {
+        cmd.linear.x = min_lin_;
       }
     }
 

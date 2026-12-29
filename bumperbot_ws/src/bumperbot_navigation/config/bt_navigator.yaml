@@ -3,9 +3,9 @@ bt_navigator:
     use_sim_time: false
     global_frame: map
     robot_base_frame: base_footprint
-    odom_topic: /bumperbot_controller/odom
+    odom_topic: /odometry/filtered
     transform_tolerance: 0.5
-    bt_loop_duration: 50
+    bt_loop_duration: 100
     default_server_timeout: 2000
     wait_for_service_timeout: 3000
     plugin_lib_names:
@@ -24,3 +24,4 @@ bt_navigator:
       - nav2_round_robin_node_bt_node
       - follow_target_bt_node
       - nav2_globally_updated_goal_condition_bt_node
+      - nav2_controller_selector_bt_node
