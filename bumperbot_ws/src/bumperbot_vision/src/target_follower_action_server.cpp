@@ -26,15 +26,16 @@ std::string extractClass(const DetectionT & det)
 TargetFollowerActionServer::TargetFollowerActionServer(const rclcpp::NodeOptions & options)
 : Node("target_follower_action_server", options)
 {
+  const bool is_sim = this->has_parameter("use_sim_time") && this->get_parameter("use_sim_time").as_bool();
   cx_ = declare_parameter<double>("cx", 322.8);
   pixel_deadband_ = declare_parameter<double>("pixel_deadband", 25.0);
   dist_deadband_ = declare_parameter<double>("dist_deadband", 0.12);
-  kp_ang_ = declare_parameter<double>("kp_ang", 0.0025);
+  kp_ang_ = declare_parameter<double>("kp_ang", is_sim ? 0.0012 : 0.0025);
   kd_ang_ = declare_parameter<double>("kd_ang", 0.00015);
-  min_ang_ = declare_parameter<double>("min_ang", 0.45);
-  max_ang_ = declare_parameter<double>("max_ang", 0.80);
+  min_ang_ = declare_parameter<double>("min_ang", is_sim ? 0.0 : 0.45);
+  max_ang_ = declare_parameter<double>("max_ang", is_sim ? 0.45 : 0.80);
   kp_lin_ = declare_parameter<double>("kp_lin", 0.45);
-  min_lin_ = declare_parameter<double>("min_lin", 0.08);
+  min_lin_ = declare_parameter<double>("min_lin", is_sim ? 0.0 : 0.08);
   max_lin_ = declare_parameter<double>("max_lin", 0.20);
   allow_reverse_ = declare_parameter<bool>("allow_reverse", false);
   ema_alpha_ = declare_parameter<double>("ema_alpha", 0.35);
@@ -79,7 +80,8 @@ TargetFollowerActionServer::TargetFollowerActionServer(const rclcpp::NodeOptions
   RCLCPP_INFO(
     get_logger(),
     "C++ FollowTarget Action Server ready on /follow_target "
-    "(scan_guard: stop=%.2fm, slow=%.2fm, half_width=%.2fm)",
+    "(sim=%s, min_ang=%.2f, min_lin=%.2f, scan_guard: stop=%.2fm, slow=%.2fm, half_width=%.2fm)",
+    is_sim ? "true" : "false", min_ang_, min_lin_,
     obstacle_stop_dist_, obstacle_slow_dist_, front_corridor_half_width_);
 }
 
